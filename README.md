@@ -65,7 +65,7 @@ Ruff is pre-1.0 and its releases are not backward compatible in the way a stable
     version: "0.16.2"
 ```
 
-An empty `version` installs the latest release, as an unset `version` did before 1.0.0:
+On the default install path, an empty `version` requests the latest release, as an unset `version` did before 1.0.0. The isolated install requires a fixed version.
 
 ```yaml
 - ruff/install:
@@ -506,15 +506,30 @@ These changes are independent of the rename. The first is a new default, the oth
 
 ### `ruff/install`
 
-Installs Ruff using `python -m pip`.
+By default the command uses the executor's `python -m pip` to install Ruff.
 
-Using `python -m pip` ensures that Ruff is installed into the Python environment associated with the executor's `python` command instead of relying on whichever standalone `pip` executable appears first in `PATH`.
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `version` | string | `"0.16.2"` | Fixed Ruff version. On the default path an explicit empty string requests the latest release. |
+| `use_venv` | boolean | `false` | Install Ruff in a job-private standard Python venv. Requires a fixed ASCII `X.Y.Z` with no leading zeroes. |
 
-Ruff has no plugin system, so unlike the flake8 Orb there is no `plugins` parameter.
+```yaml
+steps:
+  - checkout
+  - ruff/install:
+      use_venv: true
+      version: "0.17.6"
+  - ruff/check:
+      fix: never
+  - ruff/format:
+      mode: check
+```
 
-| Parameter | Type   | Default    | Description                                            |
-| --------- | ------ | ---------- | ------------------------------------------------------ |
-| `version` | string | `"0.16.2"` | Ruff version to install. The default is the version this release of the Orb is tested with; an empty string installs the latest release, which is not tested |
+The isolated path targets CircleCI Cloud Linux Docker on x86_64 with glibc, Bash and a Python that provides `venv` and `ensurepip` (`cimg/python:3.14` and `3.13`). It installs a compatible wheel without dependencies. Set `PIP_INDEX_URL` to use a single HTTPS index trusted by the system CA. The index must allow access without credentials. Invalid pip settings (including empty `PIP_TARGET`, extra indexes or trusted hosts) fail before preparation. `PIP_CONFIG_FILE` must be unset or `/dev/null`. The installer disables pip configuration files, cache, prompts and update checks.
+
+The installer writes its venv, temporary files and ownership record in a private directory under `/tmp` outside the checkout. It appends to the job's writable, user-owned `BASH_ENV` outside the checkout. Later Bash steps must source that file normally. Only a directory containing `ruff` is added to `PATH`. The selected Python, pip and any active user venv stay in place. A subsequent `ruff/check` or `ruff/format` verifies the executable's physical path, device/inode and version before running it. A conflict, a missing prerequisite or a failed install exits 2. A successful same-version reinstall rechecks the existing Ruff. A different version requires a new job. An incomplete directory from a failed install stays unpublished.
+
+The existing `isolated` parameter on `check` and `format` controls Ruff configuration discovery. It can be combined with either install path. The complete environment and failure contract is in the [design](docs/design/v1.1.0-install-and-jobs.md).
 
 ### `ruff/check`
 

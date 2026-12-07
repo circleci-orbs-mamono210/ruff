@@ -1,9 +1,12 @@
 ---
 description: >
-  Install Ruff with pip. Only needed when the executor image does not bundle
-  Ruff already, for example when running on 'cimg/python'. Without
-  'version' it installs Ruff 0.16.2, the version this release of the Orb is
-  tested with, as in the 'minimal' example.
+  Install Ruff with the executor's Python and pip by default. Without
+  'version' this installs Ruff 0.16.2, as in the 'minimal' example.
+
+  Set 'use_venv: true' to install a fixed version into a private job-local
+  venv on Linux. Only its Ruff is added to later Bash steps through BASH_ENV.
+  The job needs standard venv/ensurepip, a writable /tmp outside the checkout
+  and a wheel on PyPI or a single trusted HTTPS index.
 
   Ruff has no plugin system, so unlike flake8 there is nothing to install
   alongside it. Every rule Ruff can report is built into the binary and is
@@ -18,15 +21,24 @@ parameters:
       that of this version. Any other version, for example '0.16.1', is
       installed as given.
 
-      An empty string installs the latest release instead, as an unset
+      On the default path an empty string installs the latest release instead, as an unset
       version did before 1.0.0. That is not reproducible: Ruff is pre-1.0,
       and a new release can add rules, promote preview rules to stable or
       change formatter output, any of which can turn a green pipeline red.
       The Orb's tests do not cover it.
     type: string
+  use_venv:
+    type: boolean
+    default: false
+    description: >
+      Use a job-private venv and verify the selected Ruff in check and format.
+      Requires a fixed X.Y.Z and a safe BASH_ENV outside the checkout.
+      The executor's Python and pip stay selected in later steps.
 steps:
   - run:
       name: Install Ruff
       environment:
+        PARAM_USE_VENV: '<<parameters.use_venv>>'
+        ORBSS_RUFF_DRIVER: <<include(scripts/isolated_install.py)>>
         PARAM_VERSION: '<<parameters.version>>'
       command: <<include(scripts/install.sh)>>

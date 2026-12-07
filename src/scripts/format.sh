@@ -76,7 +76,20 @@ if [ "${#REJECTED[@]}" -ne 0 ]; then
 fi
 
 # The checks have passed. Show which Ruff runs the command.
-ruff --version
+ruff_command=ruff
+if [[ -v ORBSS_RUFF_ROOT || -v ORBSS_RUFF_VERSION || -v ORBSS_RUFF_PROOF ||
+  ${ORBSS_RUFF_REQUIRE_VENV:-false} == true || ${ORBSS_RUFF_REQUIRE_VENV:-0} == 1 ]]; then
+  if ! declare -F orbss_ruff_verify >/dev/null; then
+    printf 'ruff/format: missing handoff; expected path=%q version=%q; observed path=%q version=not run\n' \
+      "${ORBSS_RUFF_ROOT:-(missing)}/venv/bin/ruff" "${ORBSS_RUFF_VERSION:-(missing)}" \
+      "$(type -P ruff || :)" >&2
+    exit 2
+  fi
+  orbss_ruff_verify format || exit 2
+  ruff_command="${ORBSS_RUFF_ROOT}/venv/bin/ruff"
+else
+  ruff --version
+fi
 
 if is_true "${PARAM_ISOLATED}"; then
   RUFF_ARGS+=('--isolated')
@@ -230,7 +243,7 @@ printf '\n'
 STATUS=0
 
 set +e
-ruff format "${RUFF_ARGS[@]}" -- "${TARGETS[@]}"
+"${ruff_command}" format "${RUFF_ARGS[@]}" -- "${TARGETS[@]}"
 STATUS=$?
 set -e
 

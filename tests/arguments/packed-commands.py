@@ -26,8 +26,8 @@ script checks exactly that, for both commands:
 3. Every parameter of the command is handed to the script as PARAM_<NAME>,
    and the script reads no PARAM_ variable that the step does not set.
 4. Inside the script, the block that refuses input ends before the first line
-   that starts Ruff, and no line before that point writes a file. 'ruff
-   --version' is the first start of Ruff.
+   that starts Ruff. Both paths validate inputs before the version display. The
+   isolated path also verifies Bash's selection before any Ruff invocation.
 
 It also requires every parameter name of every command, executor and job to
 be snake_case. CircleCI rejects an argument that a command does not declare,
@@ -178,21 +178,29 @@ def check_order(name, script, failures):
     if "set -eo pipefail" not in code[:5]:
         failures.append(f"{name}: the script does not start with 'set -eo pipefail'")
 
-    starts = [
-        index for index, line in enumerate(code) if re.match(r"\s*ruff(\s|$)", line)
+    # These are alternative version calls. Both must follow all input refusals,
+    # and the actual command must use the same selection.
+    markers = [
+        f"orbss_ruff_verify {name} || exit 2",
+        "ruff --version",
+        f'"${{ruff_command}}" {name} ',
     ]
-
-    if not starts or code[starts[0]].strip() != "ruff --version":
-        failures.append(f"{name}: 'ruff --version' is not the first start of Ruff")
-        return
-
-    first = starts[0]
-
-    if len(starts) != 2:
+    starts = [
+        index
+        for index, line in enumerate(code)
+        if re.match(r'\s*(?:ruff\s|orbss_ruff_verify\s|"\$\{ruff_command\}"\s)', line)
+    ]
+    if (
+        len(starts) != 3
+        or code[starts[0]].strip() != markers[0]
+        or code[starts[1]].strip() != markers[1]
+        or not code[starts[2]].strip().startswith(markers[2])
+    ):
         failures.append(
-            f"{name}: expected Ruff to be started on two lines, found {len(starts)}"
+            f"{name}: unexpected version verification or command invocation"
         )
-
+        return
+    first = starts[0]
     for text in REFUSALS[name]:
         found = [index for index, line in enumerate(code) if text in line]
 
@@ -219,7 +227,7 @@ def check_order(name, script, failures):
         )
 
     for index in range(first):
-        line = code[index].replace(">&2", "")
+        line = code[index].replace(">&2", "").replace(">/dev/null", "")
 
         if ">" in line.replace("< <(", "") or FILE_COMMANDS.search(line):
             failures.append(
@@ -229,7 +237,7 @@ def check_order(name, script, failures):
 
     print(
         f"  order: Ruff is first started on line {first + 1} "
-        f"('ruff --version') and nothing before it writes a file"
+        f"(isolated verification or legacy version display) after all input checks"
     )
 
 

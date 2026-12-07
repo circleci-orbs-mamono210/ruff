@@ -310,6 +310,39 @@ jobs:
       - store_artifacts:
           path: reports
 
+      # Run the candidate's isolated install and both consumers in distinct
+      # Bash steps on the primary image, after the legacy assertions.
+      - run:
+          name: Record the caller's Python before the isolated install
+          command: |
+            mkdir -m 700 /tmp/ruff-install-comparison
+            python -B tests/install/environment.py "$PATH" > /tmp/ruff-install-comparison/before.json
+      - ruff/install:
+          use_venv: true
+      - ruff/check:
+          targets: tests/clean
+          no_cache: true
+      - ruff/format:
+          mode: check
+          targets: tests/clean
+          no_cache: true
+      - ruff/install:
+          use_venv: true
+      - run:
+          name: Verify the isolated Ruff and the original Python environment
+          command: |
+            set -euo pipefail
+            test -n "${ORBSS_RUFF_PROOF}"
+            python -B tests/install/environment.py "$PATH" > /tmp/ruff-install-comparison/after.json
+            diff -u /tmp/ruff-install-comparison/{before,after}.json
+            stat -Lc '%n dev=%d inode=%i' "$(command -v ruff)" "${ORBSS_RUFF_ROOT}/venv/bin/ruff"
+            "${ORBSS_RUFF_ROOT}/venv/bin/python" -I -B -m pip --version
+      - verify-fixtures-unchanged:
+          after: the isolated check and format
+      - store_artifacts:
+          path: /tmp/ruff-install-comparison
+          destination: ruff-install-comparison
+
   parameter-tests:
     executor: ruff/default
     steps:
