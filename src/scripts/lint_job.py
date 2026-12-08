@@ -1,9 +1,8 @@
-"""Input confinement and report handling for the packed lint job."""
+"""Report preparation and handling for the packed lint job."""
 
 import hashlib
 import json
 import os
-import re
 import stat
 import sys
 import tempfile
@@ -13,34 +12,6 @@ ROOT = Path("/tmp/orbss-ruff-lint")
 PART = ROOT / "current.part"
 REPORT = ROOT / "ruff.json"
 UPLOAD = ROOT / "upload"
-
-
-def check_targets(checkout, raw):
-    # Match the three IFS characters used by check.sh. Only check containment
-    # here; the original value goes to the command, which builds the Ruff argv.
-    words = re.findall(r"[^ \t\n]+", raw) or ["."]
-    visited = set()
-
-    def confined(path):
-        resolved = path.resolve()
-        if not resolved.is_relative_to(checkout):
-            raise ValueError(f"target resolves outside the checkout: {path}")
-        return resolved
-
-    # Ruff can read a symlinked file while recursively scanning a directory.
-    # Visit each physical directory once, including internal links and cycles.
-    pending = [confined(checkout / word) for word in words]
-    while pending:
-        path = pending.pop()
-        if path in visited or not path.is_dir():
-            continue
-        visited.add(path)
-        with os.scandir(path) as entries:
-            for entry in entries:
-                if entry.is_symlink():
-                    pending.append(confined(Path(entry.path)))
-                elif entry.is_dir(follow_symlinks=False):
-                    pending.append(Path(entry.path))
 
 
 def identity(info):
@@ -95,14 +66,9 @@ def prepare():
     checkout = Path.cwd()
     if os.environ.get("RUFF_OUTPUT_FILE"):
         raise ValueError("RUFF_OUTPUT_FILE would redirect the lint output")
-    check_targets(checkout, os.environ["LINT_TARGETS"])
     config = os.environ["LINT_CONFIG_FILE"]
-    if config:
-        path = Path(config)
-        if not path.is_file() or not os.access(path, os.R_OK):
-            raise ValueError(f"unreadable configuration file: {path}")
-        if path.resolve().is_relative_to(ROOT):
-            raise ValueError("configuration file is inside the report directory")
+    if config and Path(config).resolve().is_relative_to(ROOT):
+        raise ValueError("configuration file is inside the report directory")
     if os.environ["LINT_SAVE_JSON"].lower() not in ("true", "1"):
         return
     working = Path(os.environ.get("CIRCLE_WORKING_DIRECTORY") or checkout)

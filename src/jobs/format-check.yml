@@ -1,0 +1,50 @@
+---
+description: >-
+  Check formatting without rewriting files. The job fails when Ruff finds
+  files that need formatting or reports a configuration error.
+executor:
+  name: default
+  image: '<<parameters.image>>'
+  resource_class: '<<parameters.resource_class>>'
+parameters:
+  version:
+    description: Exact Ruff X.Y.Z release for the job-private venv.
+    type: string
+    default: '0.16.2'
+  targets:
+    description: Checkout paths separated by spaces, tabs or newlines.
+    type: string
+    default: '.'
+  config_file:
+    description: One readable Ruff configuration file. Leave empty for discovery.
+    type: string
+    default: ''
+  image:
+    description: Linux Docker image with Bash, Python, venv and ensurepip.
+    type: string
+    default: cimg/python:3.14
+  resource_class:
+    description: CircleCI Docker resource class.
+    type: enum
+    enum: ["small", "medium", "medium+", "large"]
+    default: small
+environment:
+  ORBSS_RUFF_REQUIRE_VENV: '1'
+steps:
+  - checkout
+  - run:
+      name: Validate format-check inputs
+      environment:
+        ORBSS_RUFF_JOB_INPUTS: <<include(scripts/job_inputs.py)>>
+        JOB_TARGETS: '<<parameters.targets>>'
+        JOB_CONFIG_FILE: '<<parameters.config_file>>'
+      command: python -I -B -c "$ORBSS_RUFF_JOB_INPUTS" format-check || exit 2
+  - install:
+      version: '<<parameters.version>>'
+      use_venv: true
+  - format:
+      targets: '<<parameters.targets>>'
+      config_file: '<<parameters.config_file>>'
+      mode: check
+      isolated: false
+      no_cache: true

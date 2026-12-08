@@ -50,7 +50,7 @@ workflows:
 
 Both `ruff/check` and `ruff/format` first check their input, then print the installed Ruff version using `ruff --version`, and then run Ruff, all in one step. A step whose input is refused does not start Ruff at all; see [Extra Arguments](#extra-arguments).
 
-The examples in this README and in `src/examples/` reference `orbss/ruff@1.0.0`, the release they describe, and are meant for use once that version is published in the Orb Registry. Until then, the same source can only be used as an inline Orb, which is how this repository's pipeline tests it; see [Development](#development).
+The command examples use `orbss/ruff@1.0.0`. The standalone job examples use `orbss/ruff@1.1.0` and apply once that version is published. This repository tests the packed candidate as an inline Orb before publication. See [Development](#development).
 
 ## Reusable lint job (v1.1.0)
 
@@ -89,6 +89,28 @@ transfer step verifies the sealed bytes again. A transfer failure fails the job.
 
 Leave `RUFF_OUTPUT_FILE` unset or empty. The job owns its output paths and
 requires a fresh `/tmp/orbss-ruff-lint` outside the checkout when saving JSON.
+
+## Reusable format-check job (v1.1.0)
+
+`ruff/format-check` checks out the project, installs Ruff in a job-private
+venv and calls `ruff/format` once in `check` mode with caching disabled.
+Formatted files pass. Files that need formatting fail the job with exit code 1
+and keep their contents. An invalid configuration fails with exit code 2.
+An installation failure stops the job before the formatter runs.
+
+```yaml
+version: 2.1
+orbs:
+  ruff: orbss/ruff@1.1.0
+workflows:
+  verify:
+    jobs:
+      - ruff/format-check
+```
+
+The job accepts `version`, `targets`, `config_file`, `image` and `resource_class`
+with the defaults shown in the lint job table above. Add `ruff/lint` alongside
+`ruff/format-check` to see their logs and results independently.
 
 ## Pin the Version
 
@@ -701,6 +723,17 @@ step. Expect one F401 at line 3, column 8 of `tests/violations/unused_import.py`
 The clean job must succeed with `[]`. The invalid-config, install-failure and
 stale-report jobs must fail before transfer registration. In `lint-corrupt-report`,
 lint must pass and transfer preparation must fail without providing the artifact.
+
+### Verifying the reusable format-check job
+
+On a normal branch, `format-check-explicit-config` uses Ruff 0.17.6 on
+`cimg/python:3.13` with `medium` resources. Its fixture is formatted at the
+explicit line length of 40 and needs formatting at Ruff's default of 88.
+On the same exact-SHA observation branch described above, `format-observation`
+runs four independent jobs. Expect `format-clean` to pass, `format-needs-formatting`
+to fail in the formatter with 1, `format-invalid-config` to fail there with 2,
+and `format-install-failure` to stop during installation with 2. Each job checks
+the tracked fixtures against the candidate commit even after a failure.
 
 ### Releasing
 

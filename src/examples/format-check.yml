@@ -1,0 +1,10 @@
+---
+description: Check Python formatting in a standalone workflow job.
+usage:
+  version: 2.1
+  orbs:
+    ruff: orbss/ruff@1.1.0
+  workflows:
+    verify:
+      jobs:
+        - ruff/format-check

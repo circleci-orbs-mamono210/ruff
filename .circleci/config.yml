@@ -32,7 +32,26 @@ workflows:
       # the check to run before a release tag is pushed.
       - orb-tools/review:
           orb_name: ruff
+          # RC010 has no per-component exception. Check the same names below
+          # while allowing the v1.1.0 public job name format-check.
+          exclude: RC010
           filters: *filters
+          post-steps:
+            - run:
+                name: Check component and parameter names (RC010)
+                command: |
+                  set -eo pipefail
+                  shopt -s globstar nullglob
+                  for file in src/{commands,executors,jobs}/**/*.yml; do
+                    if [[ ${file##*/} == *-* && $file != src/jobs/format-check.yml ]]; then
+                      echo "RC010: hyphenated component name in $file" >&2
+                      exit 1
+                    fi
+                    if ! yq -o=json '.' "$file" | jq -e '(.parameters // {}) | keys | all(.[]; contains("-") | not)' >/dev/null; then
+                      echo "RC010: could not verify parameter names in $file (hyphens are disallowed)" >&2
+                      exit 1
+                    fi
+                  done
       - shellcheck/check:
           filters: *filters
       - orb-tools/continue:

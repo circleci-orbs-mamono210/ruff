@@ -39,8 +39,9 @@ class LintJob(unittest.TestCase):
             orb["executors"]["default"]["parameters"]["resource_class"]["enum"],
         )
         self.assertEqual(job["environment"]["ORBSS_RUFF_REQUIRE_VENV"], "1")
-        checkout, prep, install, optional, final = job["steps"]
+        checkout, paths, prep, install, optional, final = job["steps"]
         self.assertEqual(checkout, "checkout")
+        self.assertIn("run", paths)
         self.assertEqual(
             install,
             {"install": {"use_venv": True, "version": "<<parameters.version>>"}},
@@ -115,7 +116,6 @@ class LintJob(unittest.TestCase):
             "CIRCLE_WORKFLOW_JOB_ID": "job-a",
             "CIRCLE_WORKING_DIRECTORY": str(self.checkout),
             "LINT_SAVE_JSON": "true",
-            "LINT_TARGETS": ".",
             "LINT_CONFIG_FILE": "",
         }
         self.script = orb["jobs"]["lint"]["environment"]["ORBSS_RUFF_LINT_SCRIPT"]
@@ -145,14 +145,14 @@ class LintJob(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
-    def test_no_save_and_refused_inputs(self):
+    def test_no_save_and_redirected_output(self):
         self.phase("prepare", LINT_SAVE_JSON="false")
         self.phase("prepare", 2, RUFF_OUTPUT_FILE="caller.json")
-        self.phase("prepare", 2, LINT_CONFIG_FILE="absent.toml")
-        self.phase("prepare", 2, LINT_TARGETS="../")
-        (self.checkout / "outside.py").symlink_to(self.root.parent / "outside.py")
-        self.phase("prepare", 2)
         self.assertFalse(self.root.exists())
+        self.root.mkdir()
+        config = self.root / "config.toml"
+        config.write_text("line-length = 40\n")
+        self.phase("prepare", 2, LINT_CONFIG_FILE=str(config), LINT_SAVE_JSON="false")
 
     def test_stale_report(self):
         self.artifact.parent.mkdir(parents=True)

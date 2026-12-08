@@ -38,9 +38,15 @@ environment:
 steps:
   - checkout
   - run:
+      name: Validate lint targets and configuration
+      environment:
+        ORBSS_RUFF_JOB_INPUTS: <<include(scripts/job_inputs.py)>>
+        JOB_TARGETS: '<<parameters.targets>>'
+        JOB_CONFIG_FILE: '<<parameters.config_file>>'
+      command: python -I -B -c "$ORBSS_RUFF_JOB_INPUTS" lint || exit 2
+  - run:
       name: Validate lint inputs and prepare the report directory
       environment:
-        LINT_TARGETS: '<<parameters.targets>>'
         LINT_CONFIG_FILE: '<<parameters.config_file>>'
         LINT_SAVE_JSON: '<<parameters.save_json>>'
       command: python -I -B -c "${ORBSS_RUFF_LINT_SCRIPT}" prepare || exit 2
