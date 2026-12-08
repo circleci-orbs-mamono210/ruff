@@ -52,6 +52,44 @@ Both `ruff/check` and `ruff/format` first check their input, then print the inst
 
 The examples in this README and in `src/examples/` reference `orbss/ruff@1.0.0`, the release they describe, and are meant for use once that version is published in the Orb Registry. Until then, the same source can only be used as an inline Orb, which is how this repository's pipeline tests it; see [Development](#development).
 
+## Reusable lint job (v1.1.0)
+
+A workflow can call `ruff/lint` directly. The job checks out the project,
+installs an exact Ruff release in its own venv and runs `ruff/check` with fixing
+and caching disabled. A project that enables `fix` or `fix-only` still gets
+diagnostics and an unchanged checkout.
+
+```yaml
+version: 2.1
+orbs:
+  ruff: orbss/ruff@1.1.0
+workflows:
+  verify:
+    jobs:
+      - ruff/lint:
+          save_json: true
+```
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `version` | `"0.16.2"` | Exact Ruff release in X.Y.Z form |
+| `targets` | `"."` | Checkout paths separated by spaces, tabs or newlines. An empty list checks the checkout. Selected paths and links below them must resolve inside the checkout. |
+| `config_file` | `""` | Discover the project's configuration, or supply one readable configuration file. A filename can contain spaces. |
+| `image` | `cimg/python:3.14` | Docker image providing Bash, Python, venv and ensurepip |
+| `resource_class` | `small` | `small`, `medium`, `medium+` or `large` |
+| `save_json` | `false` | Store this job's complete diagnostic array at `ruff/ruff.json` |
+
+The final check prints concise diagnostics and returns Ruff's status. With
+`save_json: true`, a preceding check creates the JSON report. A clean run
+produces `[]`. A violation fails the job, and its JSON remains available in the
+job's Artifacts tab after a successful transfer. A setup, configuration or JSON
+validation error before the report is sealed leaves no artifact. The job logs
+the report's count, size and SHA-256 before registering the transfer. The
+transfer step verifies the sealed bytes again. A transfer failure fails the job.
+
+Leave `RUFF_OUTPUT_FILE` unset or empty. The job owns its output paths and
+requires a fresh `/tmp/orbss-ruff-lint` outside the checkout when saving JSON.
+
 ## Pin the Version
 
 Ruff is pre-1.0 and its releases are not backward compatible in the way a stable tool's are. Version 0.16.0 raised the default rule set **from 59 rules to 413**, which turned many green pipelines red without any change to the repository under test.
@@ -648,6 +686,21 @@ circleci orb create orbss/ruff --no-prompt
 ```
 
 Production releases use Semantic Versioning tags. The `v1.0.0` tag publishes Orb version `1.0.0`. A tag in any other form runs the checks and tests but publishes nothing.
+
+### Verifying the reusable lint job
+
+On a normal branch, `lint-explicit-config` runs the packed candidate with
+Ruff 0.17.6, `cimg/python:3.13`, `medium` and a config file that ignores the
+fixture's F401. For the failure observations, the branch
+`verify/ruff-110/<40-character candidate SHA>` must point at that exact commit.
+The `lint-observation` workflow runs six jobs on that branch.
+
+In `lint-f401-json`, the final check must fail. Download `ruff/ruff.json` from
+that failed job's Artifacts tab and compare its SHA-256 with the verification
+step. Expect one F401 at line 3, column 8 of `tests/violations/unused_import.py`.
+The clean job must succeed with `[]`. The invalid-config, install-failure and
+stale-report jobs must fail before transfer registration. In `lint-corrupt-report`,
+lint must pass and transfer preparation must fail without providing the artifact.
 
 ### Releasing
 

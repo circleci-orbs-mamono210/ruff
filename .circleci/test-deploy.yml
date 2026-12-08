@@ -18,10 +18,38 @@ orbs:
 ruff_version: &ruff_version "0.16.2"
 
 filters: &filters
+  branches:
+    ignore: /^verify\/ruff-110\/[0-9a-f]{40}$/
   tags:
     only: /.*/
 
+observation_filters: &observation_filters
+  branches:
+    only: /^verify\/ruff-110\/[0-9a-f]{40}$/
+  tags:
+    ignore: /.*/
+
 commands:
+  assert-lint-observation-revision:
+    description: Require the observation branch to name this exact candidate.
+    steps:
+      - run:
+          name: Identify the observation candidate and job
+          command: |
+            test "${CIRCLE_BRANCH}" = "verify/ruff-110/${CIRCLE_SHA1}"
+            printf 'candidate=%s job=%s number=%s\n' "${CIRCLE_SHA1}" "${CIRCLE_WORKFLOW_JOB_ID}" "${CIRCLE_BUILD_NUM}"
+
+  verify-lint-observation-files:
+    description: Compare the fixtures to the observed revision even after a lint failure.
+    steps:
+      - run:
+          name: Verify fixture contents after lint
+          when: always
+          command: |
+            test "$(git rev-parse HEAD)" = "${CIRCLE_SHA1}"
+            git diff --exit-code "${CIRCLE_SHA1}" -- tests/clean tests/violations
+            sha256sum tests/clean/compliant.py tests/violations/unused_import.py
+
   record-fixtures:
     description: >
       Fail early when a fixture the tests rely on is missing or empty, and
@@ -1573,6 +1601,14 @@ jobs:
           command: python tests/arguments/packed-commands.py /tmp/packed-orb.yml
 
       - run:
+          name: Verify the packed lint job and report safeguards
+          command: python tests/jobs/lint.py /tmp/packed-orb.yml
+
+      - run:
+          name: Download the clean JSON artifact from lint-explicit-config
+          command: python tests/jobs/download_lint_artifact.py
+
+      - run:
           name: Verify the shared defaults match the packed commands
           command: python tests/defaults/compare.py /tmp/packed-orb.yml
 
@@ -1829,6 +1865,16 @@ jobs:
 workflows:
   test-deploy:
     jobs:
+      - ruff/lint:
+          name: lint-explicit-config
+          version: '0.17.6'
+          image: cimg/python:3.13
+          resource_class: medium
+          targets: tests/violations/unused_import.py
+          config_file: tests/jobs/ignore-f401.toml
+          save_json: true
+          filters: *filters
+
       - command-tests:
           filters: *filters
 
@@ -1853,6 +1899,7 @@ workflows:
       - packed-command-tests:
           requires:
             - orb-tools/pack
+            - lint-explicit-config
           filters: *filters
 
       - check-parameter-tests:
@@ -1893,6 +1940,7 @@ workflows:
             - format-parameter-tests
             - format-tests
             - install-tests
+            - lint-explicit-config
             - packed-command-tests
             - parameter-tests
             - resource-class-test
@@ -1902,3 +1950,80 @@ workflows:
               ignore: /.*/
             tags:
               only: /^v[0-9]+\.[0-9]+\.[0-9]+$/
+
+  # Direct calls to the candidate, including genuine failures. This workflow
+  # is selected only by the exact-SHA observation branch. It has no context.
+  lint-observation:
+    jobs:
+      - ruff/lint:
+          name: lint-clean-json
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - assert-lint-observation-revision
+          post-steps:
+            - verify-lint-observation-files
+      - ruff/lint:
+          name: lint-f401-json
+          targets: tests/violations/unused_import.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - assert-lint-observation-revision
+          post-steps:
+            - verify-lint-observation-files
+      - ruff/lint:
+          name: lint-invalid-config
+          targets: tests/violations/unused_import.py
+          config_file: /tmp/lint-invalid.toml
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - assert-lint-observation-revision
+            - run: printf '%s\n' 'line-length = "broken"' > /tmp/lint-invalid.toml
+          post-steps:
+            - verify-lint-observation-files
+      - ruff/lint:
+          name: lint-install-failure
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - assert-lint-observation-revision
+            - run: echo 'export PIP_INDEX_URL=https://127.0.0.1:1/simple' >> "${BASH_ENV}"
+          post-steps:
+            - verify-lint-observation-files
+      - ruff/lint:
+          name: lint-corrupt-report
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - assert-lint-observation-revision
+          post-steps:
+            - verify-lint-observation-files
+            - run:
+                name: Change one sealed byte before the transfer check
+                command: |
+                  report=/tmp/orbss-ruff-lint/ruff.json
+                  test "$(head -c 1 -- "$report")" = '['
+                  printf '%s' '{' | dd of="$report" bs=1 count=1 conv=notrunc,nocreat status=none
+      - ruff/lint:
+          name: lint-stale-report
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - assert-lint-observation-revision
+            - run:
+                name: Place an earlier report at the upload path
+                command: |
+                  mkdir -m 700 -p /tmp/orbss-ruff-lint/upload
+                  printf '%s\n' '["earlier run"]' > /tmp/orbss-ruff-lint/upload/ruff.json
+          post-steps:
+            - verify-lint-observation-files
+            - run:
+                name: Verify the earlier report was preserved
+                when: always
+                command: grep -Fx '["earlier run"]' /tmp/orbss-ruff-lint/upload/ruff.json

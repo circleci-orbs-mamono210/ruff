@@ -1,0 +1,13 @@
+---
+description: >
+  Call the reusable lint job directly from a workflow. Save the JSON
+  report and fail the job when Ruff finds a violation.
+usage:
+  version: 2.1
+  orbs:
+    ruff: orbss/ruff@1.1.0
+  workflows:
+    verify:
+      jobs:
+        - ruff/lint:
+            save_json: true

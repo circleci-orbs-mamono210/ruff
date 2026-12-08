@@ -6,8 +6,9 @@ This directory holds the Orb in unpacked form. `orb-tools/pack` packs it into a 
 | ---- | ------- |
 | `@orb.yml` | The Orb's `version`, `description` and `display.source_url` |
 | `commands/` | `install`, `check` and `format`: their parameters, descriptions and steps, as the Orb Registry shows them |
-| `scripts/` | `install.sh`, `check.sh` and `format.sh`, which the commands include with `<<include(scripts/NAME.sh)>>` |
+| `scripts/` | Bash and Python implementations embedded into commands and jobs by `circleci orb pack` |
 | `executors/` | `default`, the Python executor |
+| `jobs/` | The standalone `lint` workflow job |
 | `examples/` | The usage examples the Orb Registry shows |
 
 ## Commands and scripts
@@ -22,4 +23,4 @@ When a parameter or a default changes, change these as well:
 
 ## Usage examples
 
-Every file in `examples/` references the Orb as `orbss/ruff@1.0.0`. The review check RC011 requires the major version of the release tag there, and it only runs in the pipeline of a `vX.Y.Z` tag. The examples are meant for use once that version is published. Before that, try one with the Orb packed from the same commit; "Development" in the README describes both.
+Examples pin an Orb version that provides the illustrated interface. The `lint` job example targets `orbss/ruff@1.1.0`. The review check RC011 requires the major version of the release tag there, and it only runs in the pipeline of a `vX.Y.Z` tag. The examples are meant for use once that version is published. Before that, try one with the Orb packed from the same commit; "Development" in the README describes both.
