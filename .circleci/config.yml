@@ -56,6 +56,35 @@ workflows:
           filters: *filters
       - orb-tools/continue:
           orb_name: ruff
+          # Save the exact input of the following yq load. The default
+          # continue steps would otherwise unpack the workspace a second time.
+          checkout: false
+          attach_workspace: false
+          pre-steps:
+            - checkout
+            - attach_workspace:
+                at: dist
+            - run:
+                name: Identify the candidate before injection
+                command: |
+                  set -euo pipefail
+                  archive=dist/orb_source.tar.gz
+                  test ! -e dist/orb.yml && test ! -L dist/orb.yml || exit 1
+                  tar -tzf "$archive" > /tmp/pack-files
+                  member="$(grep -E '(^|/)orb[.]yml$' /tmp/pack-files)"
+                  case "$member" in
+                    ./orb.yml|orb.yml) ;;
+                    *) exit 1 ;;
+                  esac
+                  tar -tvzf "$archive" "$member" | grep '^-'
+                  tar -xOzf "$archive" "$member" > dist/orb.yml
+                  test -s dist/orb.yml
+                  printf 'candidate=%s workflow=%s job=%s\n' "$CIRCLE_SHA1" "$CIRCLE_WORKFLOW_ID" "$CIRCLE_WORKFLOW_JOB_ID"
+                  wc -c dist/orb.yml
+                  sha256sum dist/orb.yml
+            - store_artifacts:
+                path: dist/orb.yml
+                destination: compatibility/inline.yml
           pipeline_number: << pipeline.number >>
           vcs_type: << pipeline.project.type >>
           requires:

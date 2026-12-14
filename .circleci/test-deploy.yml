@@ -12,8 +12,8 @@ orbs:
 # The Ruff version that the integration tests install and that their
 # expectations are written for. It is the default of 'version' of
 # ruff/install as well: command-tests and install-tests install Ruff
-# without a version and fail unless they get this one, and every other job
-# that installs Ruff names it. "Updating the Ruff version" in README.md
+# without a version and fail unless they get this one. Additional-version
+# tests explicitly select 0.17.6. "Updating the Ruff version" in README.md
 # lists what else depends on it.
 ruff_version: &ruff_version "0.16.2"
 
@@ -244,7 +244,465 @@ commands:
             )
             '
 
+  # Keep checkout, install, Orb arguments and store_artifacts exactly as in
+  # the old examples. Give only their command steps a clean consumer project.
+  stage-example:
+    steps:
+      - run:
+          name: Prepare two real Python sources for the v1.0.0 example
+          command: |
+            mkdir -p /tmp/consumer/src /tmp/consumer/tests
+            printf 'VALUE = 42\n' > /tmp/consumer/src/example.py
+            printf 'OTHER = 7\n' > /tmp/consumer/tests/test_example.py
+            # Link once, before any command changes directory. The target
+            # directory is created after checkout, in the first command.
+            ln -s "$PWD/reports" /tmp/consumer/reports
+            # pyenv starts child Bash processes which also source BASH_ENV.
+            # Only the shell entering each native step should count it.
+            printf '%s\n' \
+              'if [[ -v PARAM_TARGETS && ! -v RUFF_EXAMPLE_ACTIVE ]]; then' \
+              '  export RUFF_EXAMPLE_ACTIVE=1' \
+              '  mkdir -p "$PWD/reports" || exit 1' \
+              '  cd /tmp/consumer || exit 1' \
+              '  printf "%s\n" "$PWD" >> /tmp/example-runs' \
+              'fi' >> "$BASH_ENV"
+
+  verify-example:
+    parameters:
+      example:
+        type: string
+      calls:
+        type: integer
+    steps:
+      - run:
+          name: Check the v1.0.0 example result
+          command: |
+            test "$(ruff --version)" = 'ruff 0.16.2'
+            test /tmp/consumer/reports -ef reports
+            runs="$(grep -cx /tmp/consumer /tmp/example-runs)"
+            printf 'Expected << parameters.calls >> command steps, observed %s\n' "$runs"
+            test "$runs" = '<< parameters.calls >>'
+            printf 'VALUE = 42\n' | cmp - /tmp/consumer/src/example.py
+            printf 'OTHER = 7\n' | cmp - /tmp/consumer/tests/test_example.py
+            case '<< parameters.example >>' in
+              report) python -c 'import json; assert json.load(open("reports/ruff.json")) == []' ;;
+              migration) test -f reports/ruff-full.txt ;;
+            esac
+
 jobs:
+  # v1.0.0 usage.jobs.execute-ruff from 7e463b2d. Only the reference
+  # to orbss/ruff@1.0.0 is replaced by the injected candidate.
+  example-minimal:
+    executor: ruff/default
+    steps:
+      - checkout
+      - ruff/install
+      - ruff/check
+
+  example-check:
+    executor: ruff/default
+    steps:
+      - checkout
+      - ruff/install:
+          version: 0.16.2
+      - ruff/check:
+          statistics: true
+
+  example-format:
+    executor: ruff/default
+    steps:
+      - checkout
+      - ruff/install:
+          version: 0.16.2
+      - ruff/check:
+          color: always
+          targets: src tests
+      - ruff/format:
+          color: always
+          extend_excluded_paths: '*.md'
+          mode: diff
+          targets: src tests
+
+  example-overrides:
+    executor: ruff/default
+    steps:
+      - checkout
+      - ruff/install
+      - ruff/check:
+          config_overrides: |
+            line-length = 100
+            lint.extend-select = ["E501"]
+          targets: src tests
+      - ruff/format:
+          config_overrides: |
+            line-length = 100
+            format.quote-style = "single"
+          targets: src tests
+
+  example-report:
+    executor: ruff/default
+    steps:
+      - checkout
+      - ruff/install:
+          version: 0.16.2
+      - ruff/check:
+          exit_zero: true
+          output_file: reports/ruff.json
+          output_format: json
+          tee: false
+      - store_artifacts:
+          path: reports
+      - ruff/check:
+          color: always
+
+  example-migration:
+    executor: ruff/default
+    steps:
+      - checkout
+      - ruff/install:
+          version: 0.16.2
+      - ruff/check:
+          extend_selected_rules: E501,I
+          line_length: '100'
+          selected_rules: E4,E7,E9,F
+          targets: src
+      - ruff/check:
+          exit_zero: true
+          output_file: reports/ruff-full.txt
+          statistics: true
+          targets: src
+      - store_artifacts:
+          path: reports
+
+  compatibility-check:
+    parameters:
+      version:
+        type: string
+    executor: ruff/default
+    environment:
+      COMPAT_VERSION: << parameters.version >>
+      COMPAT_COMMAND: check
+    steps:
+      - checkout
+      - record-fixtures
+      - locate-packed-orb
+      - ruff/install:
+          version: << parameters.version >>
+      - record-environment:
+          ruff_version: << parameters.version >>
+      - run:
+          name: Compare direct Ruff and the packed check command
+          command: python -B tests/compatibility/compare.py
+      - run:
+          name: Start recording public inputs
+          command: python -B tests/compatibility/record.py begin
+      # One native step per row of cases.public_cases, in the same order.
+      - ruff/check: {"cache_dir": "build/ruff cache", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"color": "auto", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"color": "always", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"color": "never", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"config_file": "tests/jobs/ignore-f401.toml", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"config_overrides": "lint.ignore = [\"F401\"]\n\nline-length = 100\n", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"diff": true, "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"excluded_paths": "build/*,docs/conf.py", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"exit_non_zero_on_fix": true, "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"exit_zero": true, "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"extend_excluded_paths": "generated/*", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"extend_per_file_ignores": "tests/*:S101,__init__.py:F401", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"extend_selected_rules": "F401,I", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"extensions": "pya:python\nipy:ipynb", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"extra_args": "--no-cache", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"fix": "never", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"fix": "auto", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"fix": "safe", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"fix": "unsafe", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"fix": "safe", "fix_only": true, "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"fixable": "F401,I001", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"force_exclude": "auto", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"force_exclude": "enabled", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"force_exclude": "disabled", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"ignore_noqa": true, "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"ignored_rules": "E203,D203", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"isolated": true, "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"line_length": "100", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"no_cache": true, "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_file": "reports/ruff.txt", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "default", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "concise", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "full", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "json", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "json-lines", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "junit", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "grouped", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "github", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "gitlab", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "pylint", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "rdjson", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "azure", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_format": "sarif", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"per_file_ignores": "tests/*:S101", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"preview": "auto", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"preview": "enabled", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"preview": "disabled", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"respect_gitignore": "auto", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"respect_gitignore": "enabled", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"respect_gitignore": "disabled", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"selected_rules": "E4,E7,E9,F", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"show_fixes": "auto", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"show_fixes": "enabled", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"show_fixes": "disabled", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"statistics": true, "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"target_version": "default", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"target_version": "py37", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"target_version": "py38", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"target_version": "py39", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"target_version": "py310", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"target_version": "py311", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"target_version": "py312", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"target_version": "py313", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"target_version": "py314", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"target_version": "py315", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_file": "report.txt", "tee": true, "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"output_file": "report.txt", "tee": false, "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"unfixable": "F401", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"verbosity": "default", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"verbosity": "verbose", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"verbosity": "quiet", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"verbosity": "silent", "targets": "tests/clean/compliant.py"}
+      - ruff/check: {"targets": "tests/clean/compliant.py tests/clean"}
+      - run:
+          name: Match each public input to its real Ruff arguments
+          command: '"$RECORD_PYTHON" -B tests/compatibility/record.py finish'
+      - verify-fixtures-unchanged
+      - store_artifacts:
+          path: /tmp/ruff-compat/results
+          destination: compatibility
+
+  compatibility-format:
+    parameters:
+      version:
+        type: string
+    executor: ruff/default
+    environment:
+      COMPAT_VERSION: << parameters.version >>
+      COMPAT_COMMAND: format
+    steps:
+      - checkout
+      - record-fixtures
+      - locate-packed-orb
+      - ruff/install:
+          version: << parameters.version >>
+      - record-environment:
+          ruff_version: << parameters.version >>
+      - run:
+          name: Compare direct Ruff and the packed format command
+          command: python -B tests/compatibility/compare.py
+      - run:
+          name: Start recording public inputs
+          command: python -B tests/compatibility/record.py begin
+      # One native step per row of cases.public_cases, in the same order.
+      - ruff/format: {"cache_dir": "build/ruff cache", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"color": "auto", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"color": "always", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"color": "never", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"config_file": "tests/jobs/ignore-f401.toml", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"config_overrides": "format.quote-style = \"double\"\nline-length = 100", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"excluded_paths": "build/*,docs/conf.py", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"exit_non_zero_on_format": true, "mode": "write", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"extend_excluded_paths": "generated/*", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"extensions": "pya:python\nipy:ipynb", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"extra_args": "--no-cache", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"force_exclude": "auto", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"force_exclude": "enabled", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"force_exclude": "disabled", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"isolated": true, "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"line_length": "100", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"mode": "check", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"mode": "diff", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"mode": "write", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"no_cache": true, "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "default", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "concise", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "full", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "json", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "json-lines", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "junit", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "grouped", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "github", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "gitlab", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "pylint", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "rdjson", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "azure", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"output_format": "sarif", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"preview": "auto", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"preview": "enabled", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"preview": "disabled", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"respect_gitignore": "auto", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"respect_gitignore": "enabled", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"respect_gitignore": "disabled", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"target_version": "default", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"target_version": "py37", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"target_version": "py38", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"target_version": "py39", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"target_version": "py310", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"target_version": "py311", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"target_version": "py312", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"target_version": "py313", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"target_version": "py314", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"target_version": "py315", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"verbosity": "default", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"verbosity": "verbose", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"verbosity": "quiet", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"verbosity": "silent", "targets": "tests/clean/compliant.py"}
+      - ruff/format: {"targets": "tests/clean/compliant.py tests/clean"}
+      - run:
+          name: Match each public input to its real Ruff arguments
+          command: '"$RECORD_PYTHON" -B tests/compatibility/record.py finish'
+      - verify-fixtures-unchanged
+      - store_artifacts:
+          path: /tmp/ruff-compat/results
+          destination: compatibility
+
+  # Exactly one native command is compiled into each matrix job. Do not
+  # translate a failure into success or infer an exit code from a job status.
+  observe-command:
+    parameters:
+      version:
+        type: string
+      case_name:
+        type: string
+    executor: ruff/default
+    environment:
+      COMPAT_VERSION: << parameters.version >>
+      COMPAT_CASE: << parameters.case_name >>
+    steps:
+      - checkout
+      - assert-observation-revision
+      - attach_workspace:
+          at: dist
+      - ruff/install:
+          version: << parameters.version >>
+      - run:
+          name: Record inputs and enable the Ruff recorder
+          command: python -B tests/compatibility/record.py begin
+      - when:
+          condition:
+            equal: [lint-reject, << parameters.case_name >>]
+          steps:
+            - ruff/check: {"targets": "tests/violations/unused_import.py", "fix": "never", "extra_args": "@name"}
+      - when:
+          condition:
+            equal: [lint-clean, << parameters.case_name >>]
+          steps:
+            - ruff/check: {"targets": "tests/clean/compliant.py", "fix": "never"}
+      - when:
+          condition:
+            equal: [lint-f401, << parameters.case_name >>]
+          steps:
+            - ruff/check: {"targets": "tests/violations/unused_import.py", "fix": "never"}
+      - when:
+          condition:
+            equal: [lint-invalid, << parameters.case_name >>]
+          steps:
+            - ruff/check: {"targets": "tests/violations/unused_import.py", "fix": "never", "config_file": "/tmp/ruff-compat/invalid.toml"}
+      - when:
+          condition:
+            equal: [lint-clean-zero, << parameters.case_name >>]
+          steps:
+            - ruff/check: {"targets": "tests/clean/compliant.py", "fix": "never", "exit_zero": true}
+      - when:
+          condition:
+            equal: [lint-f401-zero, << parameters.case_name >>]
+          steps:
+            - ruff/check: {"targets": "tests/violations/unused_import.py", "fix": "never", "exit_zero": true}
+      - when:
+          condition:
+            equal: [lint-invalid-zero, << parameters.case_name >>]
+          steps:
+            - ruff/check: {"targets": "tests/violations/unused_import.py", "fix": "never", "exit_zero": true, "config_file": "/tmp/ruff-compat/invalid.toml"}
+      - when:
+          condition:
+            equal: [lint-ignored, << parameters.case_name >>]
+          steps:
+            - ruff/check: {"targets": "tests/violations/unused_import.py", "fix": "never", "config_file": "tests/jobs/ignore-f401.toml"}
+      - when:
+          condition:
+            equal: [lint-fix, << parameters.case_name >>]
+          steps:
+            - ruff/check: {"targets": "tests/violations/unused_import.py", "fix": "never", "config_file": "/tmp/ruff-compat/fix.toml"}
+      - when:
+          condition:
+            equal: [lint-fix-only, << parameters.case_name >>]
+          steps:
+            - ruff/check: {"targets": "tests/violations/unused_import.py", "fix": "never", "config_file": "/tmp/ruff-compat/fix-only.toml"}
+      - when:
+          condition:
+            equal: [format-check-reject, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "check", "targets": "tests/unformatted/spacing.py", "extra_args": "@name"}
+      - when:
+          condition:
+            equal: [format-check-clean, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "check", "targets": "tests/clean/compliant.py"}
+      - when:
+          condition:
+            equal: [format-check-spacing, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "check", "targets": "tests/unformatted/spacing.py"}
+      - when:
+          condition:
+            equal: [format-check-invalid, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "check", "targets": "tests/unformatted/spacing.py", "config_file": "/tmp/ruff-compat/invalid.toml"}
+      - when:
+          condition:
+            equal: [format-check-wide, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "check", "targets": "tests/line-length/formatted_at_40.py"}
+      - when:
+          condition:
+            equal: [format-check-narrow, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "check", "targets": "tests/line-length/formatted_at_40.py", "config_file": "tests/jobs/format-40.toml"}
+      - when:
+          condition:
+            equal: [format-diff-reject, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "diff", "targets": "tests/unformatted/spacing.py", "extra_args": "@name"}
+      - when:
+          condition:
+            equal: [format-diff-clean, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "diff", "targets": "tests/clean/compliant.py"}
+      - when:
+          condition:
+            equal: [format-diff-spacing, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "diff", "targets": "tests/unformatted/spacing.py"}
+      - when:
+          condition:
+            equal: [format-diff-invalid, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "diff", "targets": "tests/unformatted/spacing.py", "config_file": "/tmp/ruff-compat/invalid.toml"}
+      - when:
+          condition:
+            equal: [format-diff-wide, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "diff", "targets": "tests/line-length/formatted_at_40.py"}
+      - when:
+          condition:
+            equal: [format-diff-narrow, << parameters.case_name >>]
+          steps:
+            - ruff/format: {"mode": "diff", "targets": "tests/line-length/formatted_at_40.py", "config_file": "tests/jobs/format-40.toml"}
+      - run:
+          name: Verify command observation
+          when: always
+          command: '"$RECORD_PYTHON" -B tests/compatibility/record.py finish'
+      - store_artifacts:
+          path: /tmp/ruff-compat/results
+          destination: compatibility
+
   # The published commands with their parameters at the defaults, apart from
   # what a step names, on ruff/default with its defaults as well. The
   # environment this job records is what executor-comparison compares the
@@ -1608,6 +2066,10 @@ jobs:
       - locate-packed-orb
 
       - run:
+          name: Verify command coverage and frozen v1.0.0 usage
+          command: python -B tests/compatibility/coverage_check.py /tmp/packed-orb.yml
+
+      - run:
           name: Verify the packed commands check their input before Ruff starts
           command: python tests/arguments/packed-commands.py /tmp/packed-orb.yml
 
@@ -1946,6 +2408,88 @@ workflows:
             - resource-class-test
           filters: *filters
 
+      - example-minimal:
+          filters: *filters
+          pre-steps:
+            - stage-example
+          post-steps:
+            - verify-example:
+                example: minimal
+                calls: 1
+
+      - example-check:
+          filters: *filters
+          pre-steps:
+            - stage-example
+          post-steps:
+            - verify-example:
+                example: check
+                calls: 1
+
+      - example-format:
+          filters: *filters
+          pre-steps:
+            - stage-example
+          post-steps:
+            - verify-example:
+                example: format
+                calls: 2
+
+      - example-overrides:
+          filters: *filters
+          pre-steps:
+            - stage-example
+          post-steps:
+            - verify-example:
+                example: overrides
+                calls: 2
+
+      - example-report:
+          filters: *filters
+          pre-steps:
+            - stage-example
+          post-steps:
+            - verify-example:
+                example: report
+                calls: 2
+
+      - example-migration:
+          filters: *filters
+          pre-steps:
+            - stage-example
+          post-steps:
+            - verify-example:
+                example: migration
+                calls: 2
+
+      - compatibility-check:
+          name: compat-check-0162
+          version: *ruff_version
+          requires:
+            - orb-tools/pack
+          filters: *filters
+
+      - compatibility-check:
+          name: compat-check-0176
+          version: "0.17.6"
+          requires:
+            - orb-tools/pack
+          filters: *filters
+
+      - compatibility-format:
+          name: compat-format-0162
+          version: *ruff_version
+          requires:
+            - orb-tools/pack
+          filters: *filters
+
+      - compatibility-format:
+          name: compat-format-0176
+          version: "0.17.6"
+          requires:
+            - orb-tools/pack
+          filters: *filters
+
       # The only job that publishes, and the only one that uses a context. It
       # runs for a tag of the form vX.Y.Z and for nothing else, and only after
       # every job above has passed. It publishes the orb that orb-tools/pack
@@ -1971,6 +2515,16 @@ workflows:
             - packed-command-tests
             - parameter-tests
             - resource-class-test
+            - example-minimal
+            - example-check
+            - example-format
+            - example-overrides
+            - example-report
+            - example-migration
+            - compat-check-0162
+            - compat-check-0176
+            - compat-format-0162
+            - compat-format-0176
           context: CIRCLECI_ORBS
           filters:
             branches:
@@ -1980,6 +2534,42 @@ workflows:
 
   # Direct calls to the candidate, including genuine failures. This workflow
   # is selected only by the exact-SHA observation branch. It has no context.
+  command-observation:
+    jobs:
+      - orb-tools/pack:
+          filters: *observation_filters
+      - observe-command:
+          name: h2-<< matrix.version >>-<< matrix.case_name >>
+          matrix:
+            parameters:
+              version: ["0.16.2", "0.17.6"]
+              case_name:
+                - lint-reject
+                - lint-clean
+                - lint-f401
+                - lint-invalid
+                - lint-clean-zero
+                - lint-f401-zero
+                - lint-invalid-zero
+                - lint-ignored
+                - lint-fix
+                - lint-fix-only
+                - format-check-reject
+                - format-check-clean
+                - format-check-spacing
+                - format-check-invalid
+                - format-check-wide
+                - format-check-narrow
+                - format-diff-reject
+                - format-diff-clean
+                - format-diff-spacing
+                - format-diff-invalid
+                - format-diff-wide
+                - format-diff-narrow
+          requires:
+            - orb-tools/pack
+          filters: *observation_filters
+
   lint-observation:
     jobs:
       - ruff/lint:

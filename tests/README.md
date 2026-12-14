@@ -3,16 +3,55 @@
 Fixtures used by `.circleci/test-deploy.yml`. Ruff exits 0 when it finds no
 Python files, so the tests need real sources to be meaningful.
 
-Every job pins Ruff to the version named in `.circleci/test-deploy.yml`. The
-default rule set changed substantially in 0.16.0, so an unpinned Ruff would
-change what these fixtures report and make the assertions fail for reasons
-unrelated to the orb.
+The existing regressions pin Ruff to 0.16.2. The command compatibility
+tests also exercise 0.17.6. See the [design](../docs/design/v1.1.0-install-and-jobs.md)
+for the version-specific expectations and the scope of the guarantees.
 
-The jobs do not run the usage examples in `src/examples/` or in the README.
-They test the commands those examples use, with the parameters set on these
-fixtures. The review check RC011 checks the Orb references of the examples
-for a release tag, and "Development" in the README describes how to try an
-example with the Orb packed from a commit.
+## Existing command compatibility
+
+On a normal branch the six `example-*` jobs exercise the v1.0.0 usage jobs
+with the inline candidate. The example steps use a clean consumer directory
+with two Python files. The harness lives in workflow pre- and post-steps.
+`compatibility/coverage_check.py` verifies each job against the frozen
+v1.0.0 usage, the public input table against the pack, and both versions
+of the observation matrix. RC011 remains a separate tag check.
+
+Each `compat-check-*` or `compat-format-*` job records the following artifacts
+under `compatibility/`.
+
+- `inputs.json` maps each public input to a native step by name and occurrence,
+  including the actual recorded argv, Ruff version and candidate pack.
+  There are 73 check and 54 format steps per version, including 46 and 42 enum
+  values. Both versions accept `mode: write` on clean input. Exit codes when
+  rewriting a file are covered only by the original 0.16.2 regression.
+- `differences.json` compares the packed Bash with the same Ruff binary
+  directly. It includes terminal and pipe stdout, color variables, diagnostic
+  and formatting differences, and JSON report checks. Successful reports are
+  saved alongside it. A missing or malformed report fails the comparison.
+
+For failure observations use `verify/ruff-110/<full lowercase candidate SHA>`
+at the **same commit**. The `command-observation` workflow packs again and
+executes one native step per version and case. Of 44 probes, 16 must pass,
+20 must fail at exit 1 and 8 must fail at exit 2. Inspect the actual numeric
+step exits even when the workflow is red. The existing lint and format job
+observations run separately. No observation job needs a publishing context.
+
+After both pipelines finish, check out that exact candidate. With Python
+3.10+ and PyYAML installed, run the read-only collector from the repository
+root, using the two **pipeline UUIDs** and a new output file.
+
+```sh
+python -B tests/compatibility/collect.py "$NORMAL_PIPELINE" "$OBSERVATION_PIPELINE" /tmp/ruff-5601.json
+```
+
+The collector checks each injection against the workspace pack recorded by
+the command tests. It reads job IDs, states, numeric step results, selected
+diagnostics and artifacts from the public CircleCI APIs. Missing data,
+ambiguous runs, unexpected success or failure, and changed inputs invalidate
+the receipt. Retry transient read failures with the same IDs. The receipt
+covers existing commands only. The release evidence gate belongs to #5603.
+
+## Inputs
 
 - `clean/compliant.py` reports no violations under Ruff's default rule set and
   is already formatted, so both `ruff/check` and `ruff/format` must pass on it
@@ -48,9 +87,9 @@ make them pass or fail for the wrong reason.
 ## Fixture snapshot
 
 `fixtures.sh` keeps the files under `tests/` as the commit has them while the
-tests run. Every job that uses the fixtures runs the `record-fixtures`
+tests run. The original regression jobs run the `record-fixtures`
 command of `.circleci/test-deploy.yml` right after checkout, and
-`verify-fixtures-unchanged` after its last test.
+`verify-fixtures-unchanged` after their last test.
 
 - `bash tests/fixtures.sh record SNAPSHOT` fails unless each of the six
   fixtures above exists and has content. It then writes the SHA-256 of every
