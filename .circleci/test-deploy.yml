@@ -39,27 +39,33 @@ commands:
             test "${CIRCLE_BRANCH}" = "verify/ruff-110/${CIRCLE_SHA1}"
             printf 'candidate=%s job=%s number=%s\n' "${CIRCLE_SHA1}" "${CIRCLE_WORKFLOW_JOB_ID}" "${CIRCLE_BUILD_NUM}"
 
-  verify-lint-observation-files:
-    description: Compare the fixtures to the observed revision even after a lint failure.
+  # Pre-steps run before the reusable job's checkout. Delay the first
+  # measurement until its input validation step has the checkout available.
+  start-job-probe:
+    parameters:
+      probe:
+        type: string
     steps:
       - run:
-          name: Verify fixture contents after lint
-          when: always
+          name: Prepare a consumer job observation
           command: |
-            test "$(git rev-parse HEAD)" = "${CIRCLE_SHA1}"
-            git diff --exit-code "${CIRCLE_SHA1}" -- tests/clean tests/violations
-            sha256sum tests/clean/compliant.py tests/violations/unused_import.py
+            mkdir -m 700 /tmp/ruff-job
+            printf '%s\n' '<< parameters.probe >>' > /tmp/ruff-job/name
+            printf '%s\n' \
+              'if [[ ! -v RUFF_PROBE_ACTIVE && ( -v JOB_TARGETS || -v PARAM_USE_VENV ) ]]; then' \
+              '  export RUFF_PROBE_ACTIVE=1' \
+              '  source tests/integration/probe.sh || exit 97' \
+              'fi' >> "$BASH_ENV"
 
-  verify-format-fixtures:
-    description: Compare the format fixtures with the candidate after every result.
+  finish-job-probe:
     steps:
       - run:
-          name: Verify fixture contents after format-check
+          name: Verify job inputs and environment
           when: always
-          command: |
-            test "$(git rev-parse HEAD)" = "${CIRCLE_SHA1}"
-            git diff --exit-code "${CIRCLE_SHA1}" -- tests/clean tests/line-length tests/unformatted
-            sha256sum tests/clean/compliant.py tests/line-length/formatted_at_40.py tests/unformatted/spacing.py
+          command: python -B tests/integration/probe.py finish "$PATH"
+      - store_artifacts:
+          path: /tmp/ruff-job/job.json
+          destination: integration/job.json
 
   record-fixtures:
     description: >
@@ -290,6 +296,113 @@ commands:
             esac
 
 jobs:
+  # Each route starts in a fresh executor. Keep omitted inputs omitted, so
+  # these cases also exercise the defaults of the candidate Orb.
+  install-matrix:
+    parameters:
+      route:
+        type: enum
+        enum: [direct, isolated, alt]
+      version:
+        type: enum
+        enum: ["0.16.2", "0.17.6"]
+      image:
+        type: string
+        default: cimg/python:3.14
+      resource_class:
+        type: enum
+        enum: [small, medium]
+        default: small
+    executor:
+      name: ruff/default
+      image: << parameters.image >>
+      resource_class: << parameters.resource_class >>
+    environment:
+      INSTALL_ROUTE: << parameters.route >>
+      INSTALL_VERSION: << parameters.version >>
+      INSTALL_IMAGE: << parameters.image >>
+      INSTALL_CLASS: << parameters.resource_class >>
+    steps:
+      - checkout
+      - record-fixtures
+      - locate-packed-orb
+      - run:
+          name: Prepare the install comparison and a conflicting user venv for the isolated routes
+          command: python -B tests/integration/install.py prepare
+      - run:
+          name: Snapshot the caller immediately before ruff/install
+          command: python -B tests/integration/install.py before "$PATH"
+      - when:
+          condition:
+            and:
+              - equal: [direct, << parameters.route >>]
+              - equal: ["0.16.2", << parameters.version >>]
+          steps:
+            - ruff/install
+      - when:
+          condition:
+            and:
+              - equal: [direct, << parameters.route >>]
+              - equal: ["0.17.6", << parameters.version >>]
+          steps:
+            - ruff/install:
+                use_venv: false
+                version: "0.17.6"
+      - when:
+          condition:
+            and:
+              - equal: [isolated, << parameters.route >>]
+              - equal: ["0.16.2", << parameters.version >>]
+          steps:
+            - ruff/install:
+                use_venv: true
+      - when:
+          condition:
+            or:
+              - equal: [alt, << parameters.route >>]
+              - and:
+                  - equal: [isolated, << parameters.route >>]
+                  - equal: ["0.17.6", << parameters.version >>]
+          steps:
+            - ruff/install:
+                use_venv: true
+                version: << parameters.version >>
+      - run:
+          name: Verify the install route, selected Ruff and caller
+          command: python -B tests/integration/install.py installed "$PATH"
+      - when:
+          condition:
+            equal: ["0.16.2", << parameters.version >>]
+          steps:
+            - record-environment
+      - when:
+          condition:
+            equal: ["0.17.6", << parameters.version >>]
+          steps:
+            - record-environment:
+                ruff_version: "0.17.6"
+      - ruff/check:
+          targets: tests/clean/compliant.py
+          no_cache: true
+      - ruff/format:
+          targets: tests/clean/compliant.py
+          no_cache: true
+          mode: check
+      - unless:
+          condition:
+            equal: [direct, << parameters.route >>]
+          steps:
+            - ruff/install:
+                use_venv: true
+                version: << parameters.version >>
+      - run:
+          name: Check same-job reuse, negative controls and preserved inputs
+          command: python -B tests/integration/install.py finish "$PATH"
+      - verify-fixtures-unchanged
+      - store_artifacts:
+          path: /tmp/ruff-install-test/install.json
+          destination: integration/install.json
+
   # v1.0.0 usage.jobs.execute-ruff from 7e463b2d. Only the reference
   # to orbss/ruff@1.0.0 is replaced by the injected candidate.
   example-minimal:
@@ -2066,6 +2179,12 @@ jobs:
       - locate-packed-orb
 
       - run:
+          name: Check reusable job inputs, filters and publish dependencies
+          command: |
+            python -B tests/integration/matrix.py
+            python -B tests/integration/test_evidence.py
+
+      - run:
           name: Verify command coverage and frozen v1.0.0 usage
           command: python -B tests/compatibility/coverage_check.py /tmp/packed-orb.yml
 
@@ -2340,28 +2459,110 @@ jobs:
           destination: executor-comparison
 
 workflows:
+  # Expand only the applicable test suite. Keep the per-job filters as a
+  # second check, including the tag restrictions on observation and publish.
   test-deploy:
+    unless: &is_observation
+      equal: ["ref/verify/ruff-110/<< pipeline.git.revision >>", "ref/<< pipeline.git.branch >>"]
     jobs:
       - ruff/lint:
-          name: lint-explicit-config
-          version: '0.17.6'
+          name: lint-explicit-config-0162
           image: cimg/python:3.13
           resource_class: medium
+          version: "0.16.2"
           targets: tests/violations/unused_import.py
           config_file: tests/jobs/ignore-f401.toml
           save_json: true
           filters: *filters
-
-      - ruff/format-check:
-          name: format-check-explicit-config
-          version: '0.17.6'
+          pre-steps:
+            - start-job-probe: {probe: lint-explicit-config-0162}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-explicit-config
           image: cimg/python:3.13
           resource_class: medium
-          targets: tests/line-length/formatted_at_40.py
-          config_file: tests/jobs/format-40.toml
+          version: "0.17.6"
+          targets: tests/violations/unused_import.py
+          config_file: tests/jobs/ignore-f401.toml
+          save_json: true
           filters: *filters
-          post-steps:
-            - verify-format-fixtures
+          pre-steps:
+            - start-job-probe: {probe: lint-explicit-config}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-check-explicit-config-0162
+          image: cimg/python:3.13
+          resource_class: medium
+          version: "0.16.2"
+          targets: tests/line-length/formatted_at_40.py
+          config_file: tests/integration/width.toml
+          filters: *filters
+          pre-steps:
+            - start-job-probe: {probe: format-check-explicit-config-0162}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-check-explicit-config
+          image: cimg/python:3.13
+          resource_class: medium
+          version: "0.17.6"
+          targets: tests/line-length/formatted_at_40.py
+          config_file: tests/integration/width.toml
+          filters: *filters
+          pre-steps:
+            - start-job-probe: {probe: format-check-explicit-config}
+          post-steps: [finish-job-probe]
+
+      - install-matrix:
+          name: install-direct-0162
+          route: direct
+          version: "0.16.2"
+          requires:
+            - orb-tools/pack
+          filters: *filters
+
+      - install-matrix:
+          name: install-direct-0176
+          route: direct
+          version: "0.17.6"
+          requires:
+            - orb-tools/pack
+          filters: *filters
+
+      - install-matrix:
+          name: install-isolated-0162
+          route: isolated
+          version: "0.16.2"
+          requires:
+            - orb-tools/pack
+          filters: *filters
+
+      - install-matrix:
+          name: install-isolated-0176
+          route: isolated
+          version: "0.17.6"
+          requires:
+            - orb-tools/pack
+          filters: *filters
+
+      - install-matrix:
+          name: install-alt-0162
+          route: alt
+          version: "0.16.2"
+          image: cimg/python:3.13
+          resource_class: medium
+          requires:
+            - orb-tools/pack
+          filters: *filters
+
+      - install-matrix:
+          name: install-alt-0176
+          route: alt
+          version: "0.17.6"
+          image: cimg/python:3.13
+          resource_class: medium
+          requires:
+            - orb-tools/pack
+          filters: *filters
 
       - command-tests:
           filters: *filters
@@ -2525,6 +2726,14 @@ workflows:
             - compat-check-0176
             - compat-format-0162
             - compat-format-0176
+            - install-direct-0162
+            - install-direct-0176
+            - install-isolated-0162
+            - install-isolated-0176
+            - install-alt-0162
+            - install-alt-0176
+            - lint-explicit-config-0162
+            - format-check-explicit-config-0162
           context: CIRCLECI_ORBS
           filters:
             branches:
@@ -2535,6 +2744,7 @@ workflows:
   # Direct calls to the candidate, including genuine failures. This workflow
   # is selected only by the exact-SHA observation branch. It has no context.
   command-observation:
+    when: *is_observation
     jobs:
       - orb-tools/pack:
           filters: *observation_filters
@@ -2571,114 +2781,643 @@ workflows:
           filters: *observation_filters
 
   lint-observation:
+    when: *is_observation
     jobs:
       - ruff/lint:
-          name: lint-clean-json
+          name: lint-clean
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-clean}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-defaults
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-defaults}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-invalid-config
+          targets: tests/violations/unused_import.py
+          config_file: /tmp/ruff-job/broken.toml
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-invalid-config}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-outside
+          targets: ../outside.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-outside}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-missing-config
+          targets: tests/clean/compliant.py
+          config_file: /tmp/ruff-job/missing.toml
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-missing-config}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-blocked-pip
           targets: tests/clean/compliant.py
           save_json: true
           filters: *observation_filters
           pre-steps:
-            - assert-observation-revision
-          post-steps:
-            - verify-lint-observation-files
-      - ruff/lint:
-          name: lint-f401-json
-          targets: tests/violations/unused_import.py
-          save_json: true
-          filters: *observation_filters
-          pre-steps:
-            - assert-observation-revision
-          post-steps:
-            - verify-lint-observation-files
-      - ruff/lint:
-          name: lint-invalid-config
-          targets: tests/violations/unused_import.py
-          config_file: /tmp/lint-invalid.toml
-          save_json: true
-          filters: *observation_filters
-          pre-steps:
-            - assert-observation-revision
-            - run: printf '%s\n' 'line-length = "broken"' > /tmp/lint-invalid.toml
-          post-steps:
-            - verify-lint-observation-files
+            - start-job-probe: {probe: lint-blocked-pip}
+          post-steps: [finish-job-probe]
       - ruff/lint:
           name: lint-install-failure
           targets: tests/clean/compliant.py
           save_json: true
           filters: *observation_filters
           pre-steps:
-            - assert-observation-revision
-            - run: echo 'export PIP_INDEX_URL=https://127.0.0.1:1/simple' >> "${BASH_ENV}"
-          post-steps:
-            - verify-lint-observation-files
+            - start-job-probe: {probe: lint-install-failure}
+          post-steps: [finish-job-probe]
       - ruff/lint:
-          name: lint-corrupt-report
+          name: lint-wrong-binary
           targets: tests/clean/compliant.py
           save_json: true
           filters: *observation_filters
           pre-steps:
-            - assert-observation-revision
-          post-steps:
-            - verify-lint-observation-files
-            - run:
-                name: Change one sealed byte before the transfer check
-                command: |
-                  report=/tmp/orbss-ruff-lint/ruff.json
-                  test "$(head -c 1 -- "$report")" = '['
-                  printf '%s' '{' | dd of="$report" bs=1 count=1 conv=notrunc,nocreat status=none
+            - start-job-probe: {probe: lint-wrong-binary}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-missing-handoff
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-missing-handoff}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-wrong-version
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-wrong-version}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-no-config
+          image: cimg/python:3.13
+          resource_class: medium
+          version: "0.16.2"
+          targets: tests/violations/unused_import.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-no-config}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-wide-target
+          image: cimg/python:3.13
+          resource_class: medium
+          version: "0.16.2"
+          config_file: tests/jobs/ignore-f401.toml
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-wide-target}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-f401
+          targets: tests/violations/unused_import.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-f401}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-clean-json
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-clean-json}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-f401-json
+          targets: tests/violations/unused_import.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-f401-json}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-many-json
+          targets: many
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-many-json}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-invalid-plain
+          targets: tests/violations/unused_import.py
+          config_file: /tmp/ruff-job/broken.toml
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-invalid-plain}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-redirect
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-redirect}
+          post-steps: [finish-job-probe]
       - ruff/lint:
           name: lint-stale-report
           targets: tests/clean/compliant.py
           save_json: true
           filters: *observation_filters
           pre-steps:
-            - assert-observation-revision
-            - run:
-                name: Place an earlier report at the upload path
-                command: |
-                  mkdir -m 700 -p /tmp/orbss-ruff-lint/upload
-                  printf '%s\n' '["earlier run"]' > /tmp/orbss-ruff-lint/upload/ruff.json
-          post-steps:
-            - verify-lint-observation-files
-            - run:
-                name: Verify the earlier report was preserved
-                when: always
-                command: grep -Fx '["earlier run"]' /tmp/orbss-ruff-lint/upload/ruff.json
+            - start-job-probe: {probe: lint-stale-report}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-old-checkout
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-old-checkout}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-missing-report
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-missing-report}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-empty-report
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-empty-report}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-partial-report
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-partial-report}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-final-mismatch
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-final-mismatch}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-corrupt-report
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-corrupt-report}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-clean-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-clean-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-defaults-0176
+          version: "0.17.6"
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-defaults-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-invalid-config-0176
+          version: "0.17.6"
+          targets: tests/violations/unused_import.py
+          config_file: /tmp/ruff-job/broken.toml
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-invalid-config-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-outside-0176
+          version: "0.17.6"
+          targets: ../outside.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-outside-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-missing-config-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          config_file: /tmp/ruff-job/missing.toml
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-missing-config-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-blocked-pip-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-blocked-pip-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-install-failure-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-install-failure-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-wrong-binary-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-wrong-binary-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-missing-handoff-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-missing-handoff-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-wrong-version-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-wrong-version-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-no-config-0176
+          image: cimg/python:3.13
+          resource_class: medium
+          version: "0.17.6"
+          targets: tests/violations/unused_import.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-no-config-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-wide-target-0176
+          image: cimg/python:3.13
+          resource_class: medium
+          version: "0.17.6"
+          config_file: tests/jobs/ignore-f401.toml
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-wide-target-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-f401-0176
+          version: "0.17.6"
+          targets: tests/violations/unused_import.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-f401-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-clean-json-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-clean-json-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-f401-json-0176
+          version: "0.17.6"
+          targets: tests/violations/unused_import.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-f401-json-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-many-json-0176
+          version: "0.17.6"
+          targets: many
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-many-json-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-invalid-plain-0176
+          version: "0.17.6"
+          targets: tests/violations/unused_import.py
+          config_file: /tmp/ruff-job/broken.toml
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-invalid-plain-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-redirect-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-redirect-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-stale-report-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-stale-report-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-old-checkout-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-old-checkout-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-missing-report-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-missing-report-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-empty-report-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-empty-report-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-partial-report-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-partial-report-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-final-mismatch-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-final-mismatch-0176}
+          post-steps: [finish-job-probe]
+      - ruff/lint:
+          name: lint-corrupt-report-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          save_json: true
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: lint-corrupt-report-0176}
+          post-steps: [finish-job-probe]
 
   format-observation:
+    when: *is_observation
     jobs:
       - ruff/format-check:
           name: format-clean
           targets: tests/clean/compliant.py
           filters: *observation_filters
           pre-steps:
-            - assert-observation-revision
-          post-steps:
-            - verify-format-fixtures
+            - start-job-probe: {probe: format-clean}
+          post-steps: [finish-job-probe]
       - ruff/format-check:
-          name: format-needs-formatting
-          targets: tests/unformatted/spacing.py
+          name: format-defaults
           filters: *observation_filters
           pre-steps:
-            - assert-observation-revision
-          post-steps:
-            - verify-format-fixtures
+            - start-job-probe: {probe: format-defaults}
+          post-steps: [finish-job-probe]
       - ruff/format-check:
           name: format-invalid-config
           targets: tests/clean/compliant.py
-          config_file: /tmp/format-invalid.toml
+          config_file: /tmp/ruff-job/broken.toml
           filters: *observation_filters
           pre-steps:
-            - assert-observation-revision
-            - run: printf '%s\n' 'line-length = "broken"' > /tmp/format-invalid.toml
-          post-steps:
-            - verify-format-fixtures
+            - start-job-probe: {probe: format-invalid-config}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-outside
+          targets: ../outside.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-outside}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-missing-config
+          targets: tests/clean/compliant.py
+          config_file: /tmp/ruff-job/missing.toml
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-missing-config}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-blocked-pip
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-blocked-pip}
+          post-steps: [finish-job-probe]
       - ruff/format-check:
           name: format-install-failure
           targets: tests/clean/compliant.py
           filters: *observation_filters
           pre-steps:
-            - assert-observation-revision
-            - run: echo 'export PIP_INDEX_URL=https://127.0.0.1:1/simple' >> "${BASH_ENV}"
-          post-steps:
-            - verify-format-fixtures
+            - start-job-probe: {probe: format-install-failure}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-wrong-binary
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-wrong-binary}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-missing-handoff
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-missing-handoff}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-wrong-version
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-wrong-version}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-no-config
+          image: cimg/python:3.13
+          resource_class: medium
+          version: "0.16.2"
+          targets: tests/line-length/formatted_at_40.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-no-config}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-wide-target
+          image: cimg/python:3.13
+          resource_class: medium
+          version: "0.16.2"
+          config_file: tests/integration/width.toml
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-wide-target}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-needs-formatting
+          targets: tests/unformatted/spacing.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-needs-formatting}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-clean-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-clean-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-defaults-0176
+          version: "0.17.6"
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-defaults-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-invalid-config-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          config_file: /tmp/ruff-job/broken.toml
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-invalid-config-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-outside-0176
+          version: "0.17.6"
+          targets: ../outside.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-outside-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-missing-config-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          config_file: /tmp/ruff-job/missing.toml
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-missing-config-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-blocked-pip-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-blocked-pip-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-install-failure-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-install-failure-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-wrong-binary-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-wrong-binary-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-missing-handoff-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-missing-handoff-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-wrong-version-0176
+          version: "0.17.6"
+          targets: tests/clean/compliant.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-wrong-version-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-no-config-0176
+          image: cimg/python:3.13
+          resource_class: medium
+          version: "0.17.6"
+          targets: tests/line-length/formatted_at_40.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-no-config-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-wide-target-0176
+          image: cimg/python:3.13
+          resource_class: medium
+          version: "0.17.6"
+          config_file: tests/integration/width.toml
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-wide-target-0176}
+          post-steps: [finish-job-probe]
+      - ruff/format-check:
+          name: format-needs-formatting-0176
+          version: "0.17.6"
+          targets: tests/unformatted/spacing.py
+          filters: *observation_filters
+          pre-steps:
+            - start-job-probe: {probe: format-needs-formatting-0176}
+          post-steps: [finish-job-probe]

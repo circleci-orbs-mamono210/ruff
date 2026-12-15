@@ -1,0 +1,3 @@
+# Keep the widened-target control small but include a second, unformatted input.
+line-length = 40
+include = ["tests/line-length/*.py", "tests/unformatted/*.py"]

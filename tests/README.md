@@ -51,6 +51,78 @@ ambiguous runs, unexpected success or failure, and changed inputs invalidate
 the receipt. Retry transient read failures with the same IDs. The receipt
 covers existing commands only. The release evidence gate belongs to #5603.
 
+## Isolated installations and reusable jobs
+
+The installation and consumer tests cover Ruff 0.16.2 and 0.17.6. They use
+the same inline Orb as the command tests. The job list and expected results
+are in [integration/matrix.py](integration/matrix.py). See the
+[design](../docs/design/v1.1.0-install-and-jobs.md) sections 12 and 13.4
+for the environment and failure cases.
+
+### Normal branch
+
+Six `install-matrix` jobs start in separate executors. For each Ruff version,
+the Python 3.14 small executor tests both the original installation and the
+isolated one. The Python 3.13 medium executor tests the isolated one again.
+An activated caller venv contains the other Ruff version. Each isolated job
+compares the caller before and after, runs native check and format steps,
+repeats the installation and checks that the original handoff is intact.
+The tests reject a conflicting reinstall and a different executable on PATH.
+The original route and the omitted version also serve as controls for the
+isolation and version assertions. See `integration/install.json`.
+
+Four more jobs call the public lint and format-check jobs with explicit
+targets, configuration and executor inputs on Python 3.13. Lint must return
+an empty array. The format fixture is already formatted at line length 40.
+The observation branch repeats each call without the configuration and
+with a wider target, individually. Each change must produce a finding.
+
+### Same-commit observation branch
+
+Use the same `verify/ruff-110/<SHA>` branch as for the command tests. The
+workflow condition compares the full commit with the branch name before
+selecting a suite. Per-job filters exclude tags from failure observations.
+The public job calls keep the real CircleCI job status.
+
+| Workflow | Success | Exit 1 | Exit 2 |
+| --- | ---: | ---: | ---: |
+| lint-observation | 6 | 12 | 32 |
+| format-observation | 2 | 8 | 16 |
+
+The default version is omitted on the primary executor. Additional-version
+observation names end in `-0176`. Non-default executor calls pin both versions.
+Standard pre-steps arrange the test before checkout. The first validation
+step records the inputs after checkout. Selected failure cases change one
+input or the report at a specific phase inside the test container. A final
+`when: always` post-step checks that the checkout, caller and fixtures stayed
+intact. Its `integration/job.json` is separate from the optional user report
+`ruff/ruff.json`. The corruption control exercises failure during transfer
+preparation. Actual upload and download errors invalidate the result.
+
+### Checking the runs
+
+From the exact candidate checkout, use Python 3.10+ and PyYAML. The first
+two commands run offline and are also part of `packed-command-tests`.
+The last command reads two completed pipelines by UUID and writes a **new**
+directory outside the source tree.
+
+```sh
+python -B tests/integration/matrix.py
+python -B tests/integration/test_evidence.py
+python -B tests/integration/evidence.py "$NORMAL_PIPELINE" "$OBSERVATION_PIPELINE" /tmp/ruff-5602
+```
+
+`jobs.csv` maps each of the 86 install and consumer calls to a job, decisive
+step, actual exit, report metadata and candidate. `receipt.json` adds the
+workflow and pack identities, image digests, cgroup limits, executable and
+input checks, skipped actions and diagnostic excerpts. The original reports
+use their unique job names as filenames. The reader checks the full list
+of artifacts on node 0, the seal and transfer hashes, and every F401 in
+the one- and 64-file reports. It fails on a missing, ambiguous or incorrect
+result, including a successful job where a failure was required. Retry
+transient API errors with the same pipeline IDs. Keep the #5601 receipt for
+the 44 command observations separately.
+
 ## Inputs
 
 - `clean/compliant.py` reports no violations under Ruff's default rule set and

@@ -715,7 +715,9 @@ On a normal branch, `lint-explicit-config` runs the packed candidate with
 Ruff 0.17.6, `cimg/python:3.13`, `medium` and a config file that ignores the
 fixture's F401. For the failure observations, the branch
 `verify/ruff-110/<40-character candidate SHA>` must point at that exact commit.
-The `lint-observation` workflow runs six jobs on that branch.
+The `lint-observation` workflow runs 25 cases per version on that branch.
+The [integration test guide](tests/README.md#isolated-installations-and-reusable-jobs)
+lists the installation, executor and report controls and how to verify both runs.
 
 In `lint-f401-json`, the final check must fail. Download `ruff/ruff.json` from
 that failed job's Artifacts tab and compare its SHA-256 with the verification
@@ -730,7 +732,7 @@ On a normal branch, `format-check-explicit-config` uses Ruff 0.17.6 on
 `cimg/python:3.13` with `medium` resources. Its fixture is formatted at the
 explicit line length of 40 and needs formatting at Ruff's default of 88.
 On the same exact-SHA observation branch described above, `format-observation`
-runs four independent jobs. Expect `format-clean` to pass, `format-needs-formatting`
+runs 13 cases per version. Expect `format-clean` to pass, `format-needs-formatting`
 to fail in the formatter with 1, `format-invalid-config` to fail there with 2,
 and `format-install-failure` to stop during installation with 2. Each job checks
 the tracked fixtures against the candidate commit even after a failure.
@@ -751,12 +753,12 @@ The examples name a version that is only in the registry once it is published. B
 
 ### Updating the Ruff version
 
-Each release of the Orb is tested with one Ruff version, the one `ruff/install` installs by default. These places name it, and the integration tests fail until they agree:
+The original regression suite uses the default Ruff version. The compatibility and integration suites also exercise the additional version in the [design](docs/design/v1.1.0-install-and-jobs.md). The following files name the default.
 
 | Where | What |
 | ----- | ---- |
 | `src/commands/install.yml` | The default of `version` |
-| `.circleci/test-deploy.yml` | `ruff_version` at the top. Every job that installs Ruff installs this version: `command-tests` and `install-tests` install Ruff without a version and fail unless they get this one, the others name it |
+| `.circleci/test-deploy.yml` | `ruff_version` at the top. The `command-tests` and `install-tests` jobs check the default. Version-specific calls can also request the additional version |
 | `tests/arguments/check-parameters.py` and `tests/arguments/format-parameters.py` | `RUFF_VERSION`, the version their expected Ruff output is written for. They do not run their Ruff cases with another |
 
 Moving to another Ruff version changes what `ruff/install` gives everyone who does not set `version`, so make it a change of its own:
