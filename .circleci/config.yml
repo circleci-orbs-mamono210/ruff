@@ -24,6 +24,13 @@ workflows:
           filters: *filters
       - orb-tools/pack:
           filters: *filters
+          post-steps:
+            - run:
+                name: Record the packed orb from the workspace archive
+                command: bash tests/d8/source.sh pack lint-pack << pipeline.number >> << pipeline.id >>
+            - store_artifacts:
+                path: /tmp/d8/pack
+                destination: d8/pack
       # orb_name is the key the usage examples use for this Orb. It enables
       # RC011, which checks that the examples reference the major version of
       # the tag being released. RC011 only runs in a pipeline for a tag of
@@ -66,22 +73,10 @@ workflows:
                 at: dist
             - run:
                 name: Identify the candidate before injection
-                command: |
-                  set -euo pipefail
-                  archive=dist/orb_source.tar.gz
-                  test ! -e dist/orb.yml && test ! -L dist/orb.yml || exit 1
-                  tar -tzf "$archive" > /tmp/pack-files
-                  member="$(grep -E '(^|/)orb[.]yml$' /tmp/pack-files)"
-                  case "$member" in
-                    ./orb.yml|orb.yml) ;;
-                    *) exit 1 ;;
-                  esac
-                  tar -tvzf "$archive" "$member" | grep '^-'
-                  tar -xOzf "$archive" "$member" > dist/orb.yml
-                  test -s dist/orb.yml
-                  printf 'candidate=%s workflow=%s job=%s\n' "$CIRCLE_SHA1" "$CIRCLE_WORKFLOW_ID" "$CIRCLE_WORKFLOW_JOB_ID"
-                  wc -c dist/orb.yml
-                  sha256sum dist/orb.yml
+                command: bash tests/d8/source.sh inline lint-pack << pipeline.number >> << pipeline.id >>
+            - store_artifacts:
+                path: /tmp/d8/inline
+                destination: d8/inline
             - store_artifacts:
                 path: dist/orb.yml
                 destination: compatibility/inline.yml

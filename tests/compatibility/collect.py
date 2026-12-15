@@ -44,12 +44,25 @@ def unique(records, key, value):
     return found[0]
 
 
+def download_artifact(item, job):
+    """Only accept an API artifact from this job's node 0, never a supplied URL."""
+    url = urlsplit(item["url"])
+    require(
+        type(item["node_index"]) is int
+        and item["node_index"] == 0
+        and url.scheme == "https"
+        and url.netloc == "output.circle-artifacts.com"
+        and url.path == f"/output/job/{job['id']}/artifacts/0/{item['path']}",
+        f"unexpected artifact source for job {job['job_number']}",
+    )
+    return read(item["url"])
+
+
 def artifact(job, name):
     path = f"compatibility/{name}"
     url = f"{API}/project/{PROJECT}/{job['job_number']}/artifacts"
     item = unique(read(url, pages=True), "path", path)
-    require(item["node_index"] == 0, f"{path}: wrong node")
-    return read(item["url"])
+    return download_artifact(item, job)
 
 
 def pipeline(identifier, workflow_name, sha):
@@ -222,7 +235,7 @@ def link_record(record, job, meta, version, cmd, name=None):
     }
 
 
-def observe(meta, jobs, key):
+def observe(meta, jobs, key, *, steps=None):
     version, name = key
     case = CASES[name]
     job = unique(jobs, "name", f"h2-{version}-{name}")
@@ -241,7 +254,8 @@ def observe(meta, jobs, key):
         and record["calls"] == ([] if case.refused else [["--version"], case.argv()]),
         f"invalid probe: {name}",
     )
-    steps = actions(job, meta)
+    if steps is None:
+        steps = actions(job, meta)
     step = unique(steps, "name", case.step)
     verify_exit(step, case.code)
     if not case.refused:

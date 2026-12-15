@@ -119,40 +119,24 @@ commands:
           path: /tmp/environment
           destination: environment
 
-  locate-packed-orb:
+  capture-packed-orb:
     description: >
-      Copy the orb that orb-tools/pack packed from this commit to
-      /tmp/packed-orb.yml and install PyYAML for the scripts that read it.
-      orb-tools/pack 12.5.0 persists the orb as orb_source.tar.gz at the
-      root of the workspace, and the archive holds orb.yml. A plain orb.yml
-      is accepted as well, and the step fails when neither is there.
+      Read the unique root orb.yml in dist/orb_source.tar.gz, verify the
+      exact bytes at /tmp/packed-orb.yml and save this job's test input.
     steps:
       - attach_workspace:
           at: dist
-
       - run:
           name: Locate the packed orb
-          command: |
-            set -euo pipefail
+          command: bash tests/d8/source.sh test auto << pipeline.number >> << pipeline.id >>
+      - store_artifacts:
+          path: /tmp/d8/test
+          destination: d8/test
 
-            while IFS= read -r archive; do
-              tar -xzf "${archive}" -C "$(dirname "${archive}")"
-            done < <(find dist -type f -name 'orb_source.tar.gz')
-
-            echo 'Files from the workspace:'
-            find dist -type f -print
-
-            packed="$(find dist -type f -name 'orb.yml' | LC_ALL=C sort | head -n 1)"
-
-            if [ -z "${packed}" ] || [ ! -s "${packed}" ]; then
-              echo 'The workspace holds no packed orb.yml'
-              exit 1
-            fi
-
-            cp "${packed}" /tmp/packed-orb.yml
-            echo "Commit: ${CIRCLE_SHA1:-unknown}"
-            sha256sum /tmp/packed-orb.yml
-
+  locate-packed-orb:
+    description: Prepare the packed orb and PyYAML for the scripts that read it.
+    steps:
+      - capture-packed-orb
       - run:
           name: Install PyYAML
           command: python -m pip install --quiet pyyaml==6.0.3
@@ -691,8 +675,7 @@ jobs:
     steps:
       - checkout
       - assert-observation-revision
-      - attach_workspace:
-          at: dist
+      - capture-packed-orb
       - ruff/install:
           version: << parameters.version >>
       - run:
@@ -2208,6 +2191,21 @@ jobs:
           name: Verify the shared defaults match the packed commands
           command: python tests/defaults/compare.py /tmp/packed-orb.yml
 
+      - run:
+          name: Test the D8 release checks
+          command: python -B -m unittest discover -s tests/d8 -p "test_*.py"
+
+      - run:
+          name: Verify packed orb provenance and release evidence
+          environment:
+            D8_PIPELINE_NUMBER: "<< pipeline.number >>"
+            D8_PIPELINE_ID: "<< pipeline.id >>"
+          command: python -B tests/d8/gate.py
+
+      - store_artifacts:
+          path: /tmp/d8/verdict
+          destination: d8
+
   # Every public parameter of ruff/check, from the orb that orb-tools/pack
   # packed from this commit to Ruff. tests/arguments/check-parameters.py
   # runs the packed step with a recording stand-in for Ruff for every
@@ -2584,6 +2582,13 @@ workflows:
 
       - orb-tools/pack:
           filters: *filters
+          post-steps:
+            - run:
+                name: Record the packed orb from the workspace archive
+                command: bash tests/d8/source.sh pack test-deploy << pipeline.number >> << pipeline.id >>
+            - store_artifacts:
+                path: /tmp/d8/pack
+                destination: d8/pack
 
       - packed-command-tests:
           requires:
@@ -2748,6 +2753,13 @@ workflows:
     jobs:
       - orb-tools/pack:
           filters: *observation_filters
+          post-steps:
+            - run:
+                name: Record the packed orb from the workspace archive
+                command: bash tests/d8/source.sh pack command-observation << pipeline.number >> << pipeline.id >>
+            - store_artifacts:
+                path: /tmp/d8/pack
+                destination: d8/pack
       - observe-command:
           name: h2-<< matrix.version >>-<< matrix.case_name >>
           matrix:

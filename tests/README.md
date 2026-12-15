@@ -49,7 +49,7 @@ the command tests. It reads job IDs, states, numeric step results, selected
 diagnostics and artifacts from the public CircleCI APIs. Missing data,
 ambiguous runs, unexpected success or failure, and changed inputs invalidate
 the receipt. Retry transient read failures with the same IDs. The receipt
-covers existing commands only. The release evidence gate belongs to #5603.
+covers existing commands only. See [the release checks](#verifying-the-publish-input-d8) for #5603.
 
 ## Isolated installations and reusable jobs
 
@@ -140,6 +140,98 @@ descriptor, verify the manifest bytes against that digest, and update
 the file, the digest in `integration/evidence.py` and the pull samples in
 `integration/test_evidence.py` together. Keep the original files with
 earlier receipts. These records do not change which images CircleCI runs.
+
+## Verifying the publish input (D8)
+
+See [the design](../docs/design/v1.1.0-install-and-jobs.md) sections 13.5
+and 14. Run the following read-only tests on Linux with Bash, GNU tar, jq,
+Git, Python 3.11+ and PyYAML 6.0.3.
+
+```sh
+python -B -m unittest discover -s tests/d8 -p 'test_*.py'
+```
+
+Each pack job saves the exact nonempty regular root member of
+`dist/orb_source.tar.gz` and its identity as `d8/pack/{orb.yml,source.json}`.
+The setup continue job captures the file at `dist/orb.yml` under `d8/inline/`
+before injection. File consumers measure `/tmp/packed-orb.yml` under
+`d8/test/`. The tag publisher uses the same continuation archive and
+extracts it at `dist/orb.yml`. The gate checks this path and the dependency
+graph before publication. It cannot attest to a later Registry download.
+
+In `packed-command-tests` the candidate Git revision, project, ref, pipeline,
+workflow, job IDs, dependency edges, artifact path, node, byte length, SHA-256
+and actual bytes must agree. See `d8/verdict.json`. On ordinary branches,
+including `5603`, this is the within-pipeline check. Only the following
+additional checks can produce a main or tag record. Their inputs expire
+with the original CircleCI artifacts.
+
+### Non-publishing verification
+
+Use one candidate commit `S` throughout. If using a squash, prepare the
+squashed commit locally before observing it. Do not publish it to `main`
+until the evidence is available. A later merge, squash, rebase or amendment
+that changes S requires a new observation and new evidence.
+
+1. With approval, push S to `verify/ruff-110/<S>`. Wait for all three
+   observation workflows. Use the command and job checks above to
+   distinguish expected failures from infrastructure failures.
+2. The operator must verify that only trusted maintainers can update
+   `ci-evidence/ruff-110/<S>` on the source Git server and the synchronized
+   GitHub repository. Check the complete path including the synchronization
+   account. If access is unknown or too broad, stop. The declaration below
+   records the operator's check. It cannot enforce repository permissions.
+3. At a clean checkout of S, supply the observation pipeline UUID. The new
+   output directory must be outside the repository.
+
+```sh
+S=$(git rev-parse HEAD)
+OUT="../ruff-observation-$S"
+python -B tests/d8/observations.py "$OBSERVATION_PIPELINE" "$OUT"
+python -B tests/d8/refs.py --trusted-writers-checked "$OUT"
+```
+
+The first command with Python checks 44 command and 76 job observations
+against the matrix in S and writes a receipt and ten original reports.
+Review these eleven files. The second creates a local, parentless data
+commit E and prints a proposed push command. It leaves the index and refs
+unchanged. Only the authorized operator may push it. Check that the remote
+is the intended server, and wait for the **same E** on GitHub. Do not
+force an update. The verifier reads only the expected regular blobs, pins
+the Git object once, then independently rechecks native step results,
+artifacts and both observation packs from CircleCI.
+
+4. Push S to `verify/d8-main/<S>` with approval. Wait for a successful run
+   and save its `d8/main.json`. The gate prints the second branch name,
+   `verify/d8-tag/<pipeline UUID>/<job number>/<SHA-256 of main.json>`.
+5. Push the same S to that exact second branch with approval. A disposable
+   local Git object supplies the test annotation. It creates no tag ref.
+   The gate retrieves the prior successful run and the exact node 0
+   receipt, rechecks E, compares the two pipelines and records the rejected
+   controls in `d8/tag.json`. Both rehearsal records carry `rehearsal: true`.
+   Neither branch can run `orb-tools/publish`.
+
+### Final candidate
+
+After review, advance `main` to the same S. Check the successful setup and
+all 31 test jobs and run the two collectors above on the completed main
+and observation pipeline UUIDs. A `d8/main.json` created during a running
+job alone cannot establish workflow success. Verify the downloaded receipt
+before recording the single line for release review.
+
+```text
+Ruff-Main-Receipt: <main pipeline UUID> <packed-command-tests job number> <sha256 of d8/main.json>
+```
+
+This release targets `orbss/ruff@1.1.0`. Only an annotated `v1.1.0` GitHub
+tag directly targeting S may select the real `main` receipt. The gate
+reads the fixed public ref, rechecks the successful main workflow and
+its original artifacts, verifies the same E and compares the tag's two
+inputs with main. A different E, ambiguous run, missing or expired data
+or any discrepancy blocks the job. The only job with `CIRCLECI_ORBS` is
+the existing tag-only production publisher. Do not create a release tag
+for a rehearsal. Future releases require an explicit review of the
+version, evidence namespace and job inventory.
 
 ## Inputs
 

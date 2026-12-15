@@ -243,8 +243,7 @@ def observe(meta, job):
 
     def download(path):
         entry = ci.unique(inventory, "path", path)
-        require(entry["node_index"] == 0, f"{name}: wrong node")
-        return ci.read(entry["url"])
+        return ci.download_artifact(entry, job)
 
     record = json.loads(
         download("integration/job.json" if case else "integration/install.json")
