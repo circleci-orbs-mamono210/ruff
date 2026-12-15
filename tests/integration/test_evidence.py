@@ -126,9 +126,60 @@ class Controls(unittest.TestCase):
             start,
             start + "Pulling postgres:16\nDigest: " + digest,
             "Starting container cimg/python:3.14.1\nDigest: " + digest,
+            cached + "\nDigest: sha256:" + "a" * 64,
         ):
             with self.assertRaises(ValueError):
                 image_evidence(text, "3.14")
+
+    def test_pull_ids(self):
+        # Independent job excerpts: cached layers (#982) and a download (#981).
+        for minor, layers, config in (
+            (
+                "3.13",
+                (
+                    "58a1ed4a6ee6 f3b65aa2f280 3de13f032632 574972016483 9d8eeb8de840 "
+                    "4cceb3d24065 d652304327d7 84313b9f4733 5e7746e4f6a7 4f4fb700ef54 "
+                    "ac04d369d5d3 b94e914a8657 cf1a5487baaf"
+                ),
+                "c2558ef8b75a",
+            ),
+            (
+                "3.14",
+                (
+                    "7a48b8f0e5c7 cca367b7e3ad cc709b0b9de9 a2b3cba9da17 eac8e5f9330c "
+                    "4c087a90c65a 99522640b5b0 4f4fb700ef54 f74b659dd59c e0d0c33db41b "
+                    "816ccb676fa5 21fd502bbffe 6fa07ffd6d2f"
+                ),
+                "4cbd9c97d9b9",
+            ),
+        ):
+            image = "cimg/python:" + minor
+            start = f"Starting container {image}\n"
+            ids = layers.split()
+            cached = "".join(f"{p}: Already exists\n" for p in ids)
+            pulled = "".join(
+                f"{p}: Pulling fs layer 24.1MB{p}: Download complete " for p in ids
+            )
+            end = f"{config}: Pulling fs layer {config}: Download complete {image}:\n"
+            pause = "Starting container pause:3.6\n3c69a9ca2c95: Download complete "
+            for body in (cached, pulled):
+                result = image_evidence(pause + start + body + end, minor)
+                self.assertEqual(result["source"], "matched-manifest")
+                self.assertEqual(result["observed_prefixes"], sorted(ids + [config]))
+                self.assertEqual(result["config_prefix"], config)
+            for body in (
+                cached,
+                cached + end.replace(config, "0" * 12),
+                cached.replace(ids[1], ids[0]) + end,
+                cached + "111111111111: Already exists\n" + end,
+                cached + "111111111111: Waiting\n" + end,
+                cached + "Starting container postgres:16\n" + end,
+                cached + end.replace("Download complete", "Waiting"),
+                cached + end + start + cached + end,
+                cached + end.removesuffix(image + ":\n"),
+            ):
+                with self.assertRaises(ValueError):
+                    image_evidence(start + body, minor)
 
 
 if __name__ == "__main__":

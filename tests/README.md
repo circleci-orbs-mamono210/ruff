@@ -123,6 +123,24 @@ result, including a successful job where a failure was required. Retry
 transient API errors with the same pipeline IDs. Keep the #5601 receipt for
 the 44 command observations separately.
 
+### Identifying the Python image
+
+The reader labels a full digest in the CircleCI startup log as
+`spin-up-log`. Some runners print only 12-character pull IDs, including
+one for the image configuration. In that case `matched-manifest` records
+an indirect match. The reader checks the SHA-256 of the reviewed
+linux/amd64 manifest and requires the complete set of configuration
+and layer prefixes in the Python container's log. It records the observed
+IDs separately. A tag alone or a partial pull cannot establish this match.
+
+The two [manifest files](integration/images/) preserve the original OCI
+bytes from Docker Hub's `cimg/python` for 3.13 and 3.14 at pipeline 62.
+If an image changes, review the tag's index and its unique linux/amd64
+descriptor, verify the manifest bytes against that digest, and update
+the file, the digest in `integration/evidence.py` and the pull samples in
+`integration/test_evidence.py` together. Keep the original files with
+earlier receipts. These records do not change which images CircleCI runs.
+
 ## Inputs
 
 - `clean/compliant.py` reports no violations under Ruff's default rule set and

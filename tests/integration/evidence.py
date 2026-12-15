@@ -22,6 +22,10 @@ import collect as ci
 
 REPORT = "ruff/ruff.json"
 WEB = f"https://app.circleci.com/pipelines/{ci.PROJECT}"
+MANIFESTS = {
+    "3.13": "a6fd76df1ba285f4764a898155b7baf4a55e061a77732540a7d7b000b4369861",
+    "3.14": "be79d3a7c2e4d0ed780da15c28cb7352ce82d1303227b3ee1199224a514449b0",
+}
 
 
 def reject_number(value):
@@ -157,6 +161,46 @@ def verify_install(record, actions, output):
     return {"steps": steps, "diagnostics": markers, "decision": steps["format"]}
 
 
+def match_manifest(text, minor):
+    """Correlate CircleCI's short pull IDs with a reviewed linux/amd64 manifest."""
+    image = "cimg/python:" + minor
+    start = re.findall(r"Starting container (cimg/python[^\s]*)", text)
+    require(start == [image], "missing or ambiguous Python container")
+    # Progress events can run together. Ignore the pause image and require
+    # the matching end marker before another container can contribute IDs.
+    block = text.split("Starting container " + image, 1)[1]
+    block = block.split("Starting container ", 1)[0]
+    block, end, _ = block.partition(image + ":")
+    require(end and "sha256:" not in block, "incomplete or conflicting image log")
+    # The status stream may concatenate a byte count and the next ID.
+    prefix = r"(?<![a-f0-9])([a-f0-9]{12}):\s+"
+    seen = set(re.findall(prefix, block))
+    complete = set(
+        re.findall(prefix + r"(?:Already exists|Download complete)\b", block)
+    )
+    require(seen and seen == complete, "incomplete image pull")
+
+    path = Path(__file__).with_name("images") / f"cimg-python-{minor}-amd64.json"
+    data = path.read_bytes()
+    sha = digest(data)["sha256"]
+    require(sha == MANIFESTS[minor], "unexpected image manifest bytes")
+    manifest = json.loads(data)
+    entries = [manifest["config"], *manifest["layers"]]
+    prefixes = {entry["digest"][7:19] for entry in entries}
+    require(
+        len(prefixes) == len(entries) and prefixes == complete,
+        "image config or layer IDs do not match the reviewed manifest",
+    )
+    return {
+        "image": image,
+        "digest": "sha256:" + sha,
+        "source": "matched-manifest",
+        "platform": "linux/amd64",
+        "config_prefix": manifest["config"]["digest"][7:19],
+        "observed_prefixes": sorted(complete),
+    }
+
+
 def image_evidence(text, minor):
     """Select the primary Python image, excluding other images in the setup log."""
     image = "cimg/python:" + minor
@@ -182,8 +226,10 @@ def image_evidence(text, minor):
                 primary = True
             if primary:
                 matches.extend(re.findall(r"Digest:\s*(sha256:[a-f0-9]{64})\b", line))
-    require(len(set(matches)) == 1, "missing or ambiguous image digest")
-    return {"image": image, "digest": matches[0]}
+    if not matches:
+        return match_manifest(text, minor)
+    require(len(set(matches)) == 1, "ambiguous image digest")
+    return {"image": image, "digest": matches[0], "source": "spin-up-log"}
 
 
 def observe(meta, job):
