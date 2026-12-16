@@ -2,8 +2,10 @@
 version: 2.1
 
 description: >
-  Run the Ruff linter and formatter against Python source code. The orb
-  provides standalone lint and format-check jobs, optional JSON reporting
-  for lint, commands for installing and running Ruff, and a configurable Python executor.
+  Check Python code with Ruff. Run ruff/lint and ruff/format-check
+  independently in private venvs. Set save_json on ruff/lint for a report.
+  For custom jobs, use the configurable Python executor and combine
+  ruff/install, ruff/check and ruff/format. Ruff defaults to 0.16.2.
+  Set version to 0.17.6 to use the other tested release.
 display:
   source_url: "https://github.com/circleci-orbs-mamono210/ruff"

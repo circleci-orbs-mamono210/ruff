@@ -2,62 +2,17 @@
 
 [![CircleCI Build Status](https://circleci.com/gh/circleci-orbs-mamono210/ruff.svg?style=shield)](https://circleci.com/gh/circleci-orbs-mamono210/ruff) [![CircleCI Orb Version](https://badges.circleci.com/orbs/orbss/ruff.svg)](https://circleci.com/orbs/registry/orb/orbss/ruff) [![GitHub License](https://img.shields.io/badge/license-MIT-lightgrey.svg)](https://github.com/circleci-orbs-mamono210/ruff/blob/main/LICENSE)
 
-A CircleCI Orb for running [Ruff](https://docs.astral.sh/ruff/), the Python linter and formatter.
+Run [Ruff](https://docs.astral.sh/ruff/) on CircleCI. Choose `ruff/lint` to find Python lint violations and `ruff/format-check` to flag files that need formatting. Each job checks out the project and installs Ruff in a private virtual environment. Both jobs leave source files unchanged.
 
-This Orb provides:
-
-* A command for installing Ruff with `python -m pip`
-* A command for running `ruff check`, the linter
-* A command for running `ruff format`, the formatter
-* A configurable Python executor
-* Rule selection and ignore lists, including per-file ignores
-* Exclusion patterns, gitignore handling and target version selection
-* Inline TOML configuration overrides
-* Report capture to a file for storage as a build artifact
-* Support for `pyproject.toml`, `ruff.toml` and `.ruff.toml`
+For custom rules, diffs or a shared installation, [combine commands in your own job](#combine-commands-in-one-job).
 
 ## Orb Registry
 
-The published Orb, parameter reference and generated examples are available in the CircleCI Orb Registry:
-
-https://circleci.com/developer/orbs/orb/orbss/ruff
+The [CircleCI Orb Registry](https://circleci.com/developer/orbs/orb/orbss/ruff) lists published versions and their parameters. The examples below use `orbss/ruff@1.1.0`. Before publication, [try the packed Orb inline](#trying-an-example-before-it-is-published).
 
 ## Quick Start
 
-The default executor uses a CircleCI Python convenience image. Ruff is not preinstalled, so run `ruff/install` before `ruff/check`. This is the minimal configuration:
-
-```yaml
-version: 2.1
-
-orbs:
-  ruff: orbss/ruff@1.0.0
-
-jobs:
-  execute-ruff:
-    executor: ruff/default
-    steps:
-      - checkout
-      - ruff/install
-      - ruff/check
-
-workflows:
-  ruff:
-    jobs:
-      - execute-ruff
-```
-
-`ruff/install` installs Ruff 0.16.2, the version this release of the Orb is tested with; see [Pin the Version](#pin-the-version). `ruff/check` then checks the current working directory recursively with Ruff's default rule set, and the job fails when any violation is reported.
-
-Both `ruff/check` and `ruff/format` first check their input, then print the installed Ruff version using `ruff --version`, and then run Ruff, all in one step. A step whose input is refused does not start Ruff at all; see [Extra Arguments](#extra-arguments).
-
-The command examples use `orbss/ruff@1.0.0`. The standalone job examples use `orbss/ruff@1.1.0` and apply once that version is published. This repository tests the packed candidate as an inline Orb before publication. See [Development](#development).
-
-## Reusable lint job (v1.1.0)
-
-A workflow can call `ruff/lint` directly. The job checks out the project,
-installs an exact Ruff release in its own venv and runs `ruff/check` with fixing
-and caching disabled. A project that enables `fix` or `fix-only` still gets
-diagnostics and an unchanged checkout.
+Put this workflow in `.circleci/config.yml` to run both checks. With no dependency between the jobs, you get both results even when one fails.
 
 ```yaml
 version: 2.1
@@ -67,36 +22,31 @@ workflows:
   verify:
     jobs:
       - ruff/lint:
+          version: "0.17.6"
           save_json: true
+      - ruff/format-check:
+          version: "0.17.6"
 ```
 
-| Parameter | Default | Meaning |
-| --- | --- | --- |
-| `version` | `"0.16.2"` | Exact Ruff release in X.Y.Z form |
-| `targets` | `"."` | Checkout paths separated by spaces, tabs or newlines. An empty list checks the checkout. Selected paths and links below them must resolve inside the checkout. |
-| `config_file` | `""` | Discover the project's configuration, or supply one readable configuration file. A filename can contain spaces. |
-| `image` | `cimg/python:3.14` | Docker image providing Bash, Python, venv and ensurepip |
-| `resource_class` | `small` | `small`, `medium`, `medium+` or `large` |
-| `save_json` | `false` | Store this job's complete diagnostic array at `ruff/ruff.json` |
+Here `1.1.0` selects the Orb and `0.17.6` selects Ruff. Omit both job-level `version` settings to use Ruff **0.16.2**. Omit `save_json` to run lint once and read diagnostics in the log.
 
-The final check prints concise diagnostics and returns Ruff's status. With
-`save_json: true`, a preceding check creates the JSON report. A clean run
-produces `[]`. A violation fails the job, and its JSON remains available in the
-job's Artifacts tab after a successful transfer. A setup, configuration or JSON
-validation error before the report is sealed leaves no artifact. The job logs
-the report's count, size and SHA-256 before registering the transfer. The
-transfer step verifies the sealed bytes again. A transfer failure fails the job.
+### Reusable lint job (v1.1.0)
 
-Leave `RUFF_OUTPUT_FILE` unset or empty. The job owns its output paths and
-requires a fresh `/tmp/orbss-ruff-lint` outside the checkout when saving JSON.
+For lint alone, use the following configuration. By default `ruff/lint` runs a single concise check. Violations fail the job with exit 1. Even if the project enables `fix` or `fix-only`, the job leaves the files unchanged.
 
-## Reusable format-check job (v1.1.0)
+```yaml
+version: 2.1
+orbs:
+  ruff: orbss/ruff@1.1.0
+workflows:
+  verify:
+    jobs:
+      - ruff/lint
+```
 
-`ruff/format-check` checks out the project, installs Ruff in a job-private
-venv and calls `ruff/format` once in `check` mode with caching disabled.
-Formatted files pass. Files that need formatting fail the job with exit code 1
-and keep their contents. An invalid configuration fails with exit code 2.
-An installation failure stops the job before the formatter runs.
+### Reusable format-check job (v1.1.0)
+
+Use `ruff/format-check` alone to check formatting without running lint.
 
 ```yaml
 version: 2.1
@@ -108,40 +58,127 @@ workflows:
       - ruff/format-check
 ```
 
-The job accepts `version`, `targets`, `config_file`, `image` and `resource_class`
-with the defaults shown in the lint job table above. Add `ruff/lint` alongside
-`ruff/format-check` to see their logs and results independently.
+The formatter runs once in `check` mode. It returns 0 for formatted files, 1 when a file would change and 2 for an invalid Ruff configuration. If installation fails, the formatter never starts.
+
+### Job parameters
+
+Both jobs pass `no_cache: true`. They share the first five inputs. Only `ruff/lint` accepts `save_json`.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `version` | `"0.16.2"` | Exact Ruff release in ASCII `X.Y.Z` form with no leading zeroes |
+| `targets` | `"."` | Paths separated by spaces, tabs or newlines. Blank means the checkout. Paths and links below them must resolve inside the checkout. |
+| `config_file` | `""` | Discover project settings or specify one readable configuration file. Its name can contain spaces. |
+| `image` | `cimg/python:3.14` | Linux Docker image with Bash, Python, venv and ensurepip |
+| `resource_class` | `small` | `small`, `medium`, `medium+` or `large` |
+| `save_json` | `false` | Save the lint report under **Artifacts → ruff/ruff.json** |
+
+### Reading a failed lint job
+
+With `save_json: true` the first check uses `output_format: json`, `tee: false` and `exit_zero: true` to capture violations without printing JSON to the log. The job parses the entire array, logs its count, size and SHA-256, then registers the upload. A **second check** prints concise diagnostics and decides whether lint passes. The job verifies the sealed bytes again before transfer.
+
+| What happened | How to read the result |
+| --- | --- |
+| Clean input | Both checks pass. The report is `[]`, a valid empty array. |
+| Lint violations | The final check exits 1. Open **Artifacts → ruff/ruff.json** on the failed job after transfer. The test with one unused import produced one `F401` entry, and the 64-file test produced all 64 entries. |
+| Installation, invalid configuration or report validation failed before registration | The job fails without a report. Read the first failing step. A zero-byte file is never a clean result. |
+| The final check failed after the report was sealed | A valid report can still be available, even `[]`. It describes the first pass. Check the final step's status and log. |
+| The sealed file changed or transfer failed | The job fails. A changed file fails verification before upload. Check the teardown and artifact steps even if lint passed. |
+
+Leave `RUFF_OUTPUT_FILE` unset or empty. Saving JSON requires a fresh `/tmp/orbss-ruff-lint` outside the checkout. Cancellation or timeout can prevent delivery.
+
+### Combine commands in one job
+
+Use this pattern to share one installation across steps. CircleCI skips the ordinary format step if lint fails. Use the two independent jobs above when you need both results.
+
+```yaml
+version: 2.1
+orbs:
+  ruff: orbss/ruff@1.1.0
+jobs:
+  verify-python:
+    executor: ruff/default
+    steps:
+      - checkout
+      - ruff/install:
+          use_venv: true
+          version: "0.17.6"
+      - ruff/check
+      - ruff/format:
+          mode: check
+workflows:
+  verify:
+    jobs:
+      - verify-python
+```
+
+For the original installation path, replace the install step with `- ruff/install`. This uses the executor's `python -m pip` and the default Ruff. See the [minimal command example](src/examples/minimal.yml), [installation requirements](#ruffinstall) and [custom report example](#saving-the-report-as-an-artifact).
 
 ## Pin the Version
 
-Ruff is pre-1.0 and its releases are not backward compatible in the way a stable tool's are. Version 0.16.0 raised the default rule set **from 59 rules to 413**, which turned many green pipelines red without any change to the repository under test.
-
-`ruff/install` therefore pins Ruff by default. Without `version`, it installs Ruff 0.16.2, the version this release of the Orb is tested with, and what this README describes as verified is the behaviour of Ruff 0.16.2. A later release of the Orb may move the default to a newer Ruff after testing it, and the [changelog](https://github.com/circleci-orbs-mamono210/ruff/blob/main/CHANGELOG.md) says so.
-
-`version` installs any other release as given, for example to keep a version while upgrading the Orb:
+`ruff/install`, `ruff/lint` and `ruff/format-check` all default to Ruff **0.16.2**. Set `version` explicitly to keep a particular release across Orb upgrades. The executor's Python runs the installer. The command input `target_version` selects the Python language version Ruff should assume for the code.
 
 ```yaml
 - ruff/install:
-    version: "0.16.2"
+    version: "0.17.6"
 ```
 
-On the default install path, an empty `version` requests the latest release, as an unset `version` did before 1.0.0. The isolated install requires a fixed version.
+Only the original installation path accepts an empty `version` to request the latest release from pip. This is unreproducible and outside the tested versions. Both jobs and `use_venv: true` require a fixed version.
 
 ```yaml
 - ruff/install:
     version: ""
 ```
 
-That is not reproducible, and the Orb's tests do not cover it: a new Ruff release can add rules or change the formatter's output and turn a green pipeline red. The values that `target_version` and `output_format` accept are those of Ruff 0.16.2 as well. Another Ruff version may reject one of them, and the step then fails with exit 2.
+### Verified Ruff versions
 
-If a repository was configured against the older defaults, restoring them is a one-line change:
+| Ruff | Coverage | Formatting in `mode: write` |
+| --- | --- | --- |
+| **0.16.2** (default) | Both install paths, both jobs, the four command checks below and the original regression suite, including the executor, settings precedence and six v1.0.0 examples | Rewriting a file returns 0 by default and 1 with `exit_non_zero_on_format: true`. |
+| **0.17.6** (explicit) | Both install paths, both jobs, the same four command checks and version-specific expectations for diagnostics, formatting and reports | Tested for input acceptance on an already formatted file. Rewrites and their exit status, including `exit_non_zero_on_format`, are outside this version's guarantee. |
+
+Both versions accepted the public `ruff/check` and `ruff/format` inputs and enum values in the [compatibility tests](tests/README.md#existing-command-compatibility). The following four checks apply to **each version** when using the commands directly in a custom job (H2(a)).
+
+| Check | `ruff/check` with `fix: never` | `ruff/format` in each of `check` and `diff` |
+| --- | --- | --- |
+| 1. Input refusal | `extra_args: "@name"` exits 1 before even `ruff --version` runs. | Same refusal and zero Ruff invocations. |
+| 2. Exit status | Clean, unused import (`F401`) and invalid TOML setting (`line-length = "broken"`) give **0, 1, 2**. With `exit_zero: true` they give **0, 0, 2**. | Formatted, would change and the same invalid setting give **0, 1, 2** in each mode. |
+| 3. Explicit `config_file` | Ignoring `F401` changes the same input from 1 to 0. | Setting `line-length = 40` in place of the default 88 changes the [40-column fixture](tests/line-length/formatted_at_40.py) from 1 to 0 and removes the diff. |
+| 4. Unchanged source | The fixable import stays byte-for-byte intact and still fails with 1 when the configuration enables `fix` or `fix-only` separately. | The file that needs formatting stays byte-for-byte intact after each mode exits 1. |
+
+Check results can differ between releases. With default rules, the test using `datetime.datetime.now()` reported `DTZ005` only on 0.16.2. A function containing `from math import *` reported `F406` only on 0.17.6. The two versions also proposed different quotes for a nested f-string and emitted different JUnit attributes. Compare diagnostics and parsed report contents when upgrading.
+
+Coverage is limited to these two releases and the [tested environments](#ruffinstall). It excludes arbitrary `extra_args`, identical output across releases and recovery of partial JSON. See [the test cases and expected differences](docs/design/v1.1.0-install-and-jobs.md) and [how to verify the jobs](tests/README.md#isolated-installations-and-reusable-jobs).
+
+### Diagnostic colour
+
+For predictable human-readable stdout, set `color: always` or `color: never` on `ruff/check` or `ruff/format` in a custom job. These values pass `--color always` or `--color never`. The explicit flag took precedence in every case below on both terminals and pipes. The reusable jobs have no `color` parameter.
+
+`color: auto` omits the flag. The table shows where ANSI colour appeared for concise F401 diagnostics and formatter diffs with `TERM=xterm-256color`. **Both** means terminal and pipe. Only the named variables were set. An empty value (`""`) differs from the string `0`.
+
+| Environment with `auto` | Ruff 0.16.2 | Ruff 0.17.6 |
+| --- | --- | --- |
+| All unset, `CLICOLOR=1` or `CLICOLOR=""` | Terminal only | Terminal only |
+| `CLICOLOR=0`, `NO_COLOR=1` or `NO_COLOR=0` | Neither | Neither |
+| `NO_COLOR=""` or `FORCE_COLOR=""` | Neither | Terminal only |
+| `FORCE_COLOR=1`, `FORCE_COLOR=0` or `CLICOLOR_FORCE=1` | Both | Both |
+| `CLICOLOR_FORCE=0` | Terminal only | Both |
+| `CLICOLOR_FORCE=""` | Both | Terminal only |
+| `NO_COLOR=1` with `FORCE_COLOR=1` or with `CLICOLOR_FORCE=1` | Both | Neither |
+| `NO_COLOR=0` with `CLICOLOR_FORCE=1`, or all four set to `0` | Both | Neither |
+| `NO_COLOR=""` with `FORCE_COLOR=1` | Both | Both |
+| `CLICOLOR=0` with `FORCE_COLOR=1` or with `CLICOLOR_FORCE=1` | Both | Both |
+
+On 0.17.6 a non-empty `NO_COLOR` wins even when set to `0`. Otherwise either non-empty force variable enables colour. On 0.16.2 the tested conflicts favour forced colour. JSON files written with `output_file` on both versions contained no ANSI colour even with `always`.
+
+### Keeping the older rule set
+
+Ruff 0.16.0 expanded the default set from 59 rules to 413. To keep the 59 rules enabled by default in Ruff 0.15 when using Ruff 0.16.2, select them explicitly.
 
 ```yaml
 - ruff/check:
     selected_rules: E4,E7,E9,F
 ```
-
-With Ruff 0.16.2 this selects the same 59 rules that Ruff 0.15 enabled by default.
 
 ## Coming from flake8 and isort
 
@@ -242,7 +279,7 @@ The list form used in a config file, `"tests/*" = ["S101", "F401"]`, is not acce
 
 > Since Ruff 0.16.0 the formatter also reformats Python code blocks inside Markdown files, so `targets: .` reaches every `.md` file in the repository. Add `*.md` to `extend_excluded_paths` when that is not wanted.
 
-Neither `check` nor `diff` rewrites the files it is given. This is verified with Ruff 0.16.2 for runs set up through the Orb's own parameters, including settings that come from a configuration file or from `config_overrides`. It does not cover `extra_args` or other Ruff versions, and Ruff's cache is still written.
+Both `check` and `diff` preserved the input files in the [tests on each Ruff version](#verified-ruff-versions). The guarantee excludes arbitrary `extra_args` and cache writes. In `write` mode, only Ruff 0.16.2 has verified exit codes for rewritten files.
 
 `line_length` is a first-class formatter flag here. Keep it in step with the `line_length` given to `ruff/check`, because the two commands configure it independently. Unlike in `ruff/check`, it wins over a `line-length` in `config_overrides`; see [Which setting wins](#which-setting-wins).
 
@@ -354,12 +391,7 @@ Ruff also honours `.gitignore` and other standard ignore files by default, which
 
 `ruff/check` defaults to `fix: never`, which passes both `--no-fix` and `--no-fix-only`. With the two flags the linter applies no fixes **even when the configuration sets `fix = true` or `fix-only = true`**, whether in `ruff.toml`, in `pyproject.toml` or through `config_overrides`. `--no-fix` alone is not enough, because `fix-only = true` implies fixing and wins over it. This is the behaviour a CI gate wants.
 
-What that statement covers:
-
-* It is verified with Ruff 0.16.2, for runs set up through the Orb's own parameters.
-* `extra_args` can ask Ruff for almost anything. Under `fix: never` the Orb refuses the items listed in [Extra Arguments](#extra-arguments); other extra arguments are passed on as written and are not covered.
-* Other Ruff versions are not covered.
-* It is about fixes to the checked files. The report in `output_file` and Ruff's cache are still written.
+The [unchanged-file check](#verified-ruff-versions) covers Ruff 0.16.2 and 0.17.6 with the Orb's own parameters. The guarantee covers the source files. Report and cache writes are separate. The Orb refuses [specific extra arguments](#extra-arguments). Other `extra_args` are outside this guarantee.
 
 | Value | Behaviour |
 | ----- | --------- |
@@ -429,13 +461,13 @@ Version 0.0.1 read `extra_args` only up to the first newline and passed every it
 
 ## Saving the Report as an Artifact
 
-Use `output_file` to write the report to a file. Before Ruff starts, the Orb creates the parent directory and empties the file, so the file only ever holds what the current run wrote. Ruff never writes colour into it, so the artifact needs no extra settings.
+For automatic validation and storage, see [the lint job](#reading-a-failed-lint-job). In your own job, use `output_file` to select the path and `store_artifacts` to upload it. Choose a fresh directory for each run. The following example reports first and then runs a separate check that fails on violations.
 
 ```yaml
 version: 2.1
 
 orbs:
-  ruff: orbss/ruff@1.0.0
+  ruff: orbss/ruff@1.1.0
 
 jobs:
   execute-ruff:
@@ -465,7 +497,7 @@ workflows:
 
 `exit_zero: true` keeps the violations it reports from failing the reporting step, so the job goes on to the ordinary steps after it, among them the second run, which decides whether the job passes. Without it, a violation would end the job at the reporting step, because CircleCI skips the ordinary steps after a failed one. `exit_zero` does not decide whether the report is stored: CircleCI runs `store_artifacts` even after an earlier step failed, but not when the job is cancelled or reaches its time limit. That the step runs does not mean every file is stored either; CircleCI may skip an empty file. A configuration error, an input the Orb refuses or a report file it cannot prepare still fails the reporting step; see [Exit Codes](#exit-codes).
 
-Ruff writes to the file **instead of** standard output and has no `--tee` of its own, so the Orb prints the file back to the job log afterwards. The `tee` parameter, which defaults to `true`, controls that. Because Ruff never writes colour into the file, the log copy is always uncoloured; use `color: always` on the gating run instead, where CircleCI renders ANSI escape sequences even though the log is not a TTY.
+Ruff writes to the file **instead of** standard output and has no `--tee` of its own, so the Orb prints the file back to the job log afterwards. The `tee` parameter, which defaults to `true`, controls that. The [tested JSON reports](#diagnostic-colour) contain no ANSI colour. To colour the human-readable diagnostics, set `color: always` on the final check.
 
 `output_format: github` emits workflow annotations, and `junit` or `sarif` suit report ingestion.
 
@@ -487,11 +519,13 @@ The Orb never changes a non-zero status from Ruff, so printing the report cannot
 
 ## Exit Codes
 
+Read the step name as well as the numeric status. These are the usual command results with fixing disabled and the formatter in `check` or `diff` mode.
+
 | Code | Meaning |
 | ---- | ------- |
-| 0 | No violations reported |
-| 1 | Violations reported |
-| 2 | Configuration error or command-line usage error |
+| 0 | Clean, already formatted, or a lint violation with `exit_zero: true` |
+| 1 | A lint violation or a file that needs formatting |
+| 2 | Ruff rejected the configuration or command line, or the isolated executable failed verification |
 
 A step also exits 1, before Ruff is started, when the Orb refuses its input: an item in `extra_args` that is [not accepted](#extra-arguments), or `fix_only: true` together with `fix: never`.
 
@@ -571,7 +605,7 @@ By default the command uses the executor's `python -m pip` to install Ruff.
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `version` | string | `"0.16.2"` | Fixed Ruff version. On the default path an explicit empty string requests the latest release. |
-| `use_venv` | boolean | `false` | Install Ruff in a job-private standard Python venv. Requires a fixed ASCII `X.Y.Z` with no leading zeroes. |
+| `use_venv` | boolean | `false` | Install Ruff in a private Python venv for this job. Requires a fixed ASCII `X.Y.Z` with no leading zeroes. |
 
 ```yaml
 steps:
@@ -585,11 +619,17 @@ steps:
       mode: check
 ```
 
-The isolated path targets CircleCI Cloud Linux Docker on x86_64 with glibc, Bash and a Python that provides `venv` and `ensurepip` (`cimg/python:3.14` and `3.13`). It installs a compatible wheel without dependencies. Set `PIP_INDEX_URL` to use a single HTTPS index trusted by the system CA. The index must allow access without credentials. Invalid pip settings (including empty `PIP_TARGET`, extra indexes or trusted hosts) fail before preparation. `PIP_CONFIG_FILE` must be unset or `/dev/null`. The installer disables pip configuration files, cache, prompts and update checks.
+The isolated path runs on CircleCI Cloud Linux Docker (x86_64, glibc). Both Ruff versions were exercised on `cimg/python:3.14` with `small` for both install paths and both jobs, and on `cimg/python:3.13` with `medium` for isolated installation and both jobs. Other images, architectures and resource classes are unverified.
 
-The installer writes its venv, temporary files and ownership record in a private directory under `/tmp` outside the checkout. It appends to the job's writable, user-owned `BASH_ENV` outside the checkout. Later Bash steps must source that file normally. Only a directory containing `ruff` is added to `PATH`. The selected Python, pip and any active user venv stay in place. A subsequent `ruff/check` or `ruff/format` verifies the executable's physical path, device/inode and version before running it. A conflict, a missing prerequisite or a failed install exits 2. A successful same-version reinstall rechecks the existing Ruff. A different version requires a new job. An incomplete directory from a failed install stays unpublished.
+* Provide Bash, Python with `venv` and `ensurepip`, executable space under `/tmp` and a writable, user-owned, job-specific `BASH_ENV` outside the checkout. Keep the normal Bash startup behaviour so later steps read it.
+* Provide a compatible wheel on PyPI or one unauthenticated HTTPS index trusted by the system CA, selected with `PIP_INDEX_URL`. Leave `PIP_CONFIG_FILE` unset or set it to `/dev/null`. Extra indexes, trusted hosts and pip destination settings such as `PIP_TARGET` (even empty) fail before installation. The installer disables pip configuration files, caching, prompts and update checks.
+* The installer creates a private venv under `/tmp` outside the checkout and installs the wheel without dependencies. It appends to `BASH_ENV` and prepends a directory containing only Ruff to `PATH`. The caller's Python, pip, packages and active venv stay in place. For a reusable job, the comparison starts after pre-steps and checkout. The installer leaves a pre-existing Ruff in place too.
 
-The existing `isolated` parameter on `check` and `format` controls Ruff configuration discovery. It can be combined with either install path. The complete environment and failure contract is in the [design](docs/design/v1.1.0-install-and-jobs.md).
+After input validation, `ruff/check` and `ruff/format` verify the selected executable's physical path, device, inode and version against the installation record. They run the verified absolute path. A conflicting executable, even of the same version, fails with exit 2. Repeating an isolated install of the same version verifies and reuses it. Use a new job for another version.
+
+Both reusable jobs require the handoff from `BASH_ENV`. Custom jobs perform this check while the handoff is active. Removing it completely restores ordinary `PATH` lookup in a custom job. User steps that subsequently replace the installation or change `PATH` fall outside the guarantee. CI compares the caller's environment before and after installation. Each command checks the Ruff executable only.
+
+The `isolated` input of `ruff/check` and `ruff/format` controls configuration discovery independently of `use_venv`. See the [installation and environment contract](docs/design/v1.1.0-install-and-jobs.md).
 
 ### `ruff/check`
 
@@ -598,7 +638,7 @@ Runs `ruff check` against the selected source files or directories.
 | Parameter                  | Type    | Default   | Description                                                                |
 | -------------------------- | ------- | --------- | -------------------------------------------------------------------------- |
 | `cache_dir`                | string  | `""`      | Path to Ruff's cache directory                                             |
-| `color`                    | enum    | `auto`    | Colour the output: `auto`, `always` or `never`                             |
+| `color`                    | enum    | `auto`    | [Diagnostic colour](#diagnostic-colour) on stdout. Choose `auto`, `always` or `never`.                             |
 | `config_file`              | string  | `""`      | Path of a TOML configuration file                                          |
 | `config_overrides`         | string  | `""`      | Newline-separated TOML `KEY = VALUE` pairs, each passed as `--config`       |
 | `diff`                     | boolean | `false`   | Print the diff each fix would produce instead of applying it               |
@@ -642,7 +682,7 @@ Runs `ruff format` against the selected source files or directories.
 | Parameter                  | Type    | Default   | Description                                                     |
 | -------------------------- | ------- | --------- | --------------------------------------------------------------- |
 | `cache_dir`                | string  | `""`      | Path to Ruff's cache directory                                  |
-| `color`                    | enum    | `auto`    | Colour the output: `auto`, `always` or `never`                  |
+| `color`                    | enum    | `auto`    | [Diagnostic colour](#diagnostic-colour) on stdout. Choose `auto`, `always` or `never`.                  |
 | `config_file`              | string  | `""`      | Path of a TOML configuration file                               |
 | `config_overrides`         | string  | `""`      | Newline-separated TOML `KEY = VALUE` pairs, each passed as `--config` |
 | `excluded_paths`           | string  | `""`      | Comma-separated exclusion globs, replaces the built-in list     |
@@ -670,7 +710,7 @@ Runs `ruff format` against the selected source files or directories.
 
 A configurable CircleCI Python executor for running Ruff.
 
-Ruff is not preinstalled. Run `ruff/install` before `ruff/check` or `ruff/format`.
+In your own job, run `ruff/install` before `ruff/check` or `ruff/format`. The default image does not include Ruff.
 
 | Parameter        | Type   | Default            | Description                       |
 | ---------------- | ------ | ------------------ | --------------------------------- |
@@ -686,7 +726,7 @@ executor:
   resource_class: medium
 ```
 
-Ruff is a Rust binary distributed as a wheel, so it does not run on the Python interpreter of the image. The Python version therefore affects only which interpreter `python -m pip` installs into, not how the checks behave. Use `target_version` to control the Python version the rules assume.
+The Python image supplies the interpreter for installation and, on the isolated path, for creating the private venv. Use `target_version` on the commands to control the Python version Ruff assumes for your code.
 
 ## Changelog
 
@@ -694,20 +734,43 @@ Release history and notable changes are recorded in [CHANGELOG.md](https://githu
 
 ## Development
 
-The Orb source is stored under `src/` in unpacked Orb format. The CircleCI pipeline uses the Orb Development Kit of `circleci/orb-tools@12.5.0` and runs in two parts:
+The `lint-pack` workflow in [the setup configuration](.circleci/config.yml) lints, packs and reviews `src/` and runs ShellCheck. The pipeline uses `circleci/orb-tools@12.5.0` to inject the packed Orb into [the continuation configuration](.circleci/test-deploy.yml) as `ruff`. Branches test it inline without publishing a development version. Only the production publisher uses the `CIRCLECI_ORBS` context.
 
-1. `.circleci/config.yml` runs the `lint-pack` workflow: `orb-tools/lint`, `orb-tools/pack`, `orb-tools/review` and `shellcheck/check`. When all four pass, `orb-tools/continue` puts the Orb that `orb-tools/pack` built from this commit into `.circleci/test-deploy.yml` under the name `ruff` and continues the pipeline with it.
-2. `.circleci/test-deploy.yml` runs the `test-deploy` workflow. Its integration tests run that Orb. `orb-tools/publish` publishes a production version only for a tag of the form `vX.Y.Z`, and only after every other job of the workflow has passed.
+### Trying an example before it is published
 
-No development version is published to the registry, so branches and pull requests need no publishing token. Only the production publish job uses the `CIRCLECI_ORBS` context, which has to provide a `CIRCLE_TOKEN` that may publish to the `orbss` namespace.
+Check out the candidate commit in a clean working tree. With the CircleCI CLI and `yq` v4, run these commands from the repository root. Change `combined.yml` to try another example.
 
-The Orb slug has to exist in the registry before the first publish:
-
-```console
-circleci orb create orbss/ruff --no-prompt
+```sh
+work=$(mktemp -d) &&
+circleci orb pack src > "$work/orb.yml" &&
+  ORB_FILE="$work/orb.yml" yq '.usage | .orbs.ruff = load(strenv(ORB_FILE))' \
+    src/examples/combined.yml > "$work/config.yml" &&
+  printf 'Generated %s\n' "$work/config.yml"
 ```
 
-Production releases use Semantic Versioning tags. The `v1.0.0` tag publishes Orb version `1.0.0`. A tag in any other form runs the checks and tests but publishes nothing.
+Inspect `$work/config.yml` and use it as `.circleci/config.yml` in a test project. Its `orbs.ruff` contains the candidate from this checkout in place of the Registry reference. Keep `orbss/ruff@1.1.0` in the published examples. Regenerate the inline configuration whenever the candidate changes.
+
+### Updating the Ruff version
+
+Start with the [version matrix and expected results](docs/design/v1.1.0-install-and-jobs.md) (sections 8–12). Read the intervening Ruff release notes. Compare both commands' help, accepted options, output formats and target versions with the scripts and the public enums. Review default rules, target Python, diagnostic text, report formats, colour and formatter output against direct runs of the same binary.
+
+#### Changing the default
+
+1. Assess the impact on workflows that omit `version`. Change the three defaults together in `src/commands/install.yml`, `src/jobs/lint.yml` and `src/jobs/format-check.yml`. Update `&ruff_version` in `.circleci/test-deploy.yml`. Review all other pins with `git grep -nF 0.16.2`, including version-specific CI job names, test matrices and `tests/d8/policy.py`.
+2. Update `RUFF_VERSION` in `tests/arguments/check-parameters.py` and `tests/arguments/format-parameters.py`. Recheck the entire default suite, including the install without a version, packed defaults, fixtures, settings precedence, executor, write-mode exits and frozen v1.0.0 examples. Investigate every change before revising expectations.
+3. Run both `verify-enums` checks against the new default. Review any API change for compatibility with both tested versions. Document migration steps, user-visible changes and the Orb version decision in the changelog.
+
+#### Changing only the additional version
+
+1. Keep all three defaults, `&ruff_version` and the existing default regression suite fixed. Locate the additional pins with `git grep -nF 0.17.6`. Update the explicit install and job versions and the independently expected versions in the CI matrix.
+2. Rebuild only the additional version's expectations in `tests/compatibility/` and `tests/integration/`. Check version-specific case names and the job inventory in `tests/d8/policy.py`. Verify every public input and enum value. Record upstream-only values separately. If Ruff rejects a public value, resolve the incompatibility before adopting it.
+3. Compare both install paths, environment protection, executable identity, both jobs and all four command checks. Verify diagnostic colour on terminals and pipes, complete JSON, failure statuses and unchanged inputs. Describe any untested behaviour explicitly, especially write-mode exits.
+
+For either change, update the version matrix, current examples, parameter descriptions, test documentation and README. Preserve earlier release entries and frozen test inputs. Repeat normal and same-commit observation runs for **both** versions using the [test guide](tests/README.md).
+
+### Verification records
+
+The implementation baseline [`5fc62ca5`](https://github.com/circleci-orbs-mamono210/ruff/commit/5fc62ca56fbc1430a6d2f4e998fcdc557f9c5c75) ran the [normal checks on main](https://app.circleci.com/pipelines/gh/circleci-orbs-mamono210/ruff/71) and [same-commit observations](https://app.circleci.com/pipelines/gh/circleci-orbs-mamono210/ruff/67). The observation run covered 44 command cases, 50 lint cases and 26 formatting cases across both versions, including intentional failures. Read the individual exit codes and artifacts. Every new candidate needs its own results.
 
 ### Verifying the reusable lint job
 
@@ -739,50 +802,29 @@ the tracked fixtures against the candidate commit even after a failure.
 
 ### Releasing
 
-A release is a `vX.Y.Z` tag on a commit of `main` whose pipeline has passed. Before creating the tag:
-
-1. Give the release its own section in `CHANGELOG.md`, with the date of the release, and keep the sections of earlier releases as they are. Point the comparison link of `[Unreleased]` at the new tag, and add a link for the release that compares it with the previous tag, for example `v0.0.1...v1.0.0`. A link to a tag that does not exist yet only works once the tag is pushed.
-2. Make the Orb references in this README and in `src/examples/` name the release, for example `orbss/ruff@1.0.0`. Leave the old parameter names in "Upgrading from 0.0.1" and the history in `CHANGELOG.md` alone.
-3. When the Ruff version changes, follow [Updating the Ruff version](#updating-the-ruff-version).
-4. Run RC011 under the conditions of the planned tag; see [Checking the usage examples before a release tag](#checking-the-usage-examples-before-a-release-tag).
-5. Push the tag to the final commit, the one that adds the date to `CHANGELOG.md`, once its pipeline has passed. Do not tag an earlier commit whose pipeline passed. `orb-tools/publish` publishes the Orb only after every other job of the tag's pipeline has passed. Nothing deletes or moves the tag automatically, so after a failure, look at the tag, the pipeline and the registry before doing anything else.
-
-### Trying an example before it is published
-
-The examples name a version that is only in the registry once it is published. Before that, try one with the Orb packed from the commit instead: pack it with `circleci orb pack src > orb.yml`, and put the content of `orb.yml` under `orbs:` as `ruff:`, in place of `orbss/ruff@1.0.0`. This is what `orb-tools/continue` does for `.circleci/test-deploy.yml`.
-
-### Updating the Ruff version
-
-The original regression suite uses the default Ruff version. The compatibility and integration suites also exercise the additional version in the [design](docs/design/v1.1.0-install-and-jobs.md). The following files name the default.
-
-| Where | What |
-| ----- | ---- |
-| `src/commands/install.yml` | The default of `version` |
-| `.circleci/test-deploy.yml` | `ruff_version` at the top. The `command-tests` and `install-tests` jobs check the default. Version-specific calls can also request the additional version |
-| `tests/arguments/check-parameters.py` and `tests/arguments/format-parameters.py` | `RUFF_VERSION`, the version their expected Ruff output is written for. They do not run their Ruff cases with another |
-
-Moving to another Ruff version changes what `ruff/install` gives everyone who does not set `version`, so make it a change of its own:
-
-1. Read Ruff's changelog for every release in between. Note changes to the default rule set, to the formatter's style, to the command-line options the commands use and to the values of `--output-format` and `--target-version`.
-2. Install the new version and compare `ruff check --help` and `ruff format --help` with `src/scripts/check.sh` and `src/scripts/format.sh`: every option the scripts pass must still exist and mean the same.
-3. Change the version in the three places above. Change the enums of `output_format` and `target_version` in `src/commands/check.yml` and `src/commands/format.yml` when Ruff's values changed: `verify-enums` in `check-parameter-tests` and `format-parameter-tests` fails while an enum has a value that Ruff does not list, or lacks one that it does.
-4. Run the integration tests. A failing fixture test, regression script or Ruff case of `check-parameters.py` and `format-parameters.py` shows a change in what Ruff does or prints. Decide for each whether the Orb or the expectation has to change.
-5. Search the repository for the old version, for example with `git grep -nF 0.16.2`, and update every text that names it as the tested version: this README, the command descriptions, the examples in `src/examples/`, the documents and comments under `tests/` and the comments of `.circleci/test-deploy.yml`. The entries of `CHANGELOG.md` for earlier releases keep the version they had.
-6. Weigh the effect on pipelines that do not set `version`: a larger default rule set or a new formatter style changes what they report. Describe it in the changelog and choose the Orb's version number to match.
+1. Prepare the dated changelog section and comparison links, keep earlier entries intact and check the full Orb version in the README and every usage example. Run the [example check](#checking-the-usage-examples-before-a-release-tag) on this final commit.
+2. Follow the [non-publishing verification procedure](tests/README.md#non-publishing-verification). The candidate, `verify/ruff-110/<S>` observations and eventual `main` must identify the same commit `S`. The authorized operator records evidence on `ci-evidence/ruff-110/<S>`. A new commit, including one that only changes documentation, requires new observations and evidence.
+3. Check the completed `main` workflow and the collectors. Verify `d8/main.json` and the `Ruff-Main-Receipt` line as described under [Final candidate](tests/README.md#final-candidate). Keep the evidence and original artifacts available. Rehearsal receipts cannot authorize a release.
+4. Only after approval, use an annotated `v1.1.0` tag pointing directly to that commit with the verified receipt line. The tag pipeline checks the publish input against `main` before publication. If it fails, inspect the tag, job results and Registry before taking further action. The pipeline never moves or deletes the tag.
 
 ### Checking the usage examples before a release tag
 
-`orb-tools/review` runs the review check RC011 with `orb_name: ruff`. RC011 requires every usage example in `src/examples/` to reference the Orb with the major version of the release tag, for example `orbss/ruff@1.0.0` or `orbss/ruff@1` for `v1.0.0`. It runs only in a pipeline for a `vX.Y.Z` tag and is skipped everywhere else, so a passing branch pipeline does not show that it will pass. When it fails on a release tag, the pipeline stops before publishing; nothing deletes or moves the tag automatically.
+The release examples must pin `orbss/ruff@1.1.0` exactly. RC011 checks just the major version and normally skips branch pipelines. Simulate the planned tag locally on the final candidate with `bats-core` and `yq` v4 on `PATH`. These commands do not create a tag.
 
-Run RC011 under the conditions of the planned tag before creating it, on the commit to be tagged. Use the review checks of the orb-tools version the pipeline pins. This needs `bats-core` and `yq` v4 on `PATH`. From the repository root:
-
-```console
-git clone --depth 1 --branch v12.5.0 https://github.com/CircleCI-Public/orb-tools-orb.git /tmp/orb-tools-orb
-CIRCLE_TAG=v1.0.0 ORB_VAL_ORB_NAME=ruff ORB_VAL_SOURCE_DIR=src \
-  bats --filter RC011 /tmp/orb-tools-orb/src/scripts/review.bats
+```sh
+(
+set -e
+review=$(mktemp -d)
+git clone --depth 1 --branch v12.5.0 https://github.com/CircleCI-Public/orb-tools-orb.git "$review/orb-tools"
+CIRCLE_TAG=v1.1.0 ORB_VAL_ORB_NAME=ruff ORB_VAL_SOURCE_DIR=src \
+  bats --filter RC011 "$review/orb-tools/src/scripts/review.bats"
+for file in src/examples/*.yml; do
+  yq -e '.usage.orbs.ruff == "orbss/ruff@1.1.0"' "$file"
+done
+)
 ```
 
-The check has passed only when the output reads `ok 1 RC011: ...` without `# skip`. A `# skip` means that `CIRCLE_TAG` or `ORB_VAL_ORB_NAME` did not reach the check. A `not ok` names the first example that references another major version.
+Require `ok 1 RC011` without `# skip` and a true result for every exact reference. Check all complete README configurations as well.
 
 ## License
 

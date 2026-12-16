@@ -1,0 +1,19 @@
+---
+description: >
+  Run lint and formatting checks independently with Ruff 0.17.6.
+  Each job checks out the project and installs its own copy of Ruff.
+  Open the lint job's Artifacts tab for ruff/ruff.json and check the
+  format-check log for files that need formatting. Neither job edits
+  the source files.
+usage:
+  version: 2.1
+  orbs:
+    ruff: orbss/ruff@1.1.0
+  workflows:
+    verify:
+      jobs:
+        - ruff/lint:
+            version: "0.17.6"
+            save_json: true
+        - ruff/format-check:
+            version: "0.17.6"

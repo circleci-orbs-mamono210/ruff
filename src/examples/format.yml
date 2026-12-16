@@ -1,13 +1,13 @@
 ---
 description: >
-  Gate the pipeline on both the linter and the formatter. The formatter runs
-  in 'diff' mode so a failure shows the exact changes it wants, and the
-  Markdown files are excluded because Ruff 0.16.0 started formatting Python
-  code blocks inside them.
+  Run lint and formatting checks on src and tests with Ruff 0.16.2.
+  If lint succeeds, the formatter shows the proposed diff and fails
+  the step when changes are needed. Exclude Markdown files from that
+  step to leave their Python code blocks out of the check.
 usage:
   version: 2.1
   orbs:
-    ruff: orbss/ruff@1.0.0
+    ruff: orbss/ruff@1.1.0
   jobs:
     execute-ruff:
       executor: ruff/default

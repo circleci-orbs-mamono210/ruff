@@ -1,0 +1,26 @@
+---
+description: >
+  Share one isolated installation of Ruff 0.17.6 across steps in a
+  custom job. Only Ruff is added to PATH for later Bash steps. Python
+  and pip stay in place. Both commands verify the selected executable
+  and use the project's Ruff settings. The formatting check runs only
+  if lint passes.
+usage:
+  version: 2.1
+  orbs:
+    ruff: orbss/ruff@1.1.0
+  jobs:
+    verify-python:
+      executor: ruff/default
+      steps:
+        - checkout
+        - ruff/install:
+            use_venv: true
+            version: "0.17.6"
+        - ruff/check
+        - ruff/format:
+            mode: check
+  workflows:
+    verify:
+      jobs:
+        - verify-python

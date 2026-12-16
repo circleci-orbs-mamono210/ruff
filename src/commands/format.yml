@@ -16,10 +16,24 @@ parameters:
   color:
     default: auto
     description: >
-      Colour the output (ruff '--color'). 'auto' colours only when stdout is
-      a terminal, so a CircleCI job produces no colour. 'always' is useful on
-      CircleCI, where the log renders ANSI escape sequences even though it is
-      not a TTY, and makes a 'diff' mode run considerably easier to read.
+      For unified diffs on stdout, 'always' passes '--color always' and
+      'never' passes '--color never'. Both override the environment on a
+      terminal (TTY) and in a pipe. 'auto' omits '--color'.
+
+      With all colour variables unset, 'auto' colours only TTY output. Setting
+      only CLICOLOR to '1' or an empty string has the same effect. CLICOLOR=0
+      alone disables colour.
+
+      In Ruff 0.17.6, a non-empty NO_COLOR takes priority and disables colour.
+      Otherwise a non-empty FORCE_COLOR or CLICOLOR_FORCE forces colour even
+      in a pipe. Here '0' counts as non-empty and an empty value acts like an
+      unset variable.
+
+      In Ruff 0.16.2, FORCE_COLOR=1 or CLICOLOR_FORCE=1 forces colour even
+      with NO_COLOR=1 or CLICOLOR=0. FORCE_COLOR=0 also forces colour.
+      CLICOLOR_FORCE=0 alone keeps the TTY test. An empty CLICOLOR_FORCE alone
+      forces colour. NO_COLOR alone disables colour even when empty or set to
+      '0', as does an empty FORCE_COLOR alone.
     enum: ["auto", "always", "never"]
     type: enum
   config_file:
@@ -51,10 +65,9 @@ parameters:
   exit_non_zero_on_format:
     default: false
     description: >
-      Fail the step when Ruff reformatted any file, even though the
-      formatting itself succeeded (ruff '--exit-non-zero-on-format'). Only
-      meaningful in 'write' mode, where it turns a job that rewrites files
-      into one that also reports having done so.
+      Pass '--exit-non-zero-on-format'. In 'write' mode, Ruff 0.16.2 exits 1
+      with this flag and 0 without it when files change. The exit codes for
+      a rewrite on 0.17.6 are outside the tested scope.
     type: boolean
   extend_excluded_paths:
     default: ''
@@ -100,7 +113,8 @@ parameters:
       this command decide the outcome. Ruff itself rejects this in
       combination with a 'config_file' path, but 'config_overrides' and
       'line_length' are inline settings rather than files, so both still
-      apply under 'isolated'.
+      apply under 'isolated'. To isolate the installation, set 'use_venv'
+      on ruff/install.
     type: boolean
   line_length:
     default: ''
@@ -114,25 +128,18 @@ parameters:
   mode:
     default: check
     description: >
-      What the formatter does with the files.
+      'check' passes '--check' and lists files that need formatting in the
+      selected 'output_format'. 'diff' passes '--diff', prints a unified diff
+      on stdout and sends the summary to stderr.
 
-      'check' passes '--check', reports every file that would be reformatted
-      in 'output_format' and fails the step if there are any. This is the
-      mode a CI gate wants. With Ruff 0.16.2 the default 'full' report also
-      shows the change for each file.
+      On Ruff 0.16.2 and 0.17.6 both modes return 0 for formatted input, 1 for
+      required changes and 2 for an invalid TOML setting. Both leave the
+      source files unchanged. This guarantee excludes arbitrary 'extra_args'
+      and cache writes.
 
-      'diff' passes '--diff' and prints the changes as a unified diff
-      instead, with the summary on standard error. It fails the step in the
-      same way and ignores 'output_format'.
-
-      Neither of the two rewrites the files it is given. This is verified
-      with Ruff 0.16.2 for runs set up through the parameters of this
-      command, including settings from a config file or 'config_overrides'.
-      It does not cover 'extra_args' or other Ruff versions, and the cache
-      is still written.
-
-      'write' passes neither and REWRITES the files in place, which only
-      makes sense when the job goes on to commit or otherwise use the result.
+      'write' omits both flags and reformats files in place. Both versions
+      accept 'write' on clean input. Only 0.16.2 has verified exit codes when
+      files change. See 'exit_non_zero_on_format'.
     enum: ["check", "diff", "write"]
     type: enum
   no_cache:
@@ -143,15 +150,12 @@ parameters:
   output_format:
     default: default
     description: >
-      Serialization format used when reporting the files that would be
-      reformatted (ruff '--output-format'). Only 'check' mode reports in it:
-      Ruff 0.16.2 accepts the flag in the other modes, but prints the same
-      diff in 'diff' mode whatever the value, and no report in 'write' mode.
-      'default' passes no flag, so Ruff's own default of 'full' applies, and
-      'github' emits workflow annotations.
-      The other values are those Ruff 0.16.2 accepts. Another Ruff version,
-      installed with 'version' of ruff/install, may reject one, or the
-      option itself, and the step then fails with exit 2.
+      Choose the report format for 'check' mode (ruff '--output-format').
+      'default' omits the flag. Ruff's default is 'full'. Use 'github' for
+      workflow annotations. On Ruff 0.16.2, 'diff' prints the same diff
+      regardless of this value and 'write' emits no such report. Ruff 0.16.2
+      and 0.17.6 accept all listed values in 'check' mode. Other releases may
+      reject the option or a value and exit 2.
     enum: ["default", "concise", "full", "json", "json-lines", "junit",
            "grouped", "github", "gitlab", "pylint", "rdjson", "azure",
            "sarif"]
@@ -180,9 +184,8 @@ parameters:
       (ruff '--target-version'). 'default' passes no flag, so Ruff infers the
       version from 'requires-python' in 'pyproject.toml' and otherwise falls
       back to its own default.
-      The other values are those Ruff 0.16.2 accepts. Another Ruff version,
-      installed with 'version' of ruff/install, may reject one, and the step
-      then fails with exit 2.
+      Ruff 0.16.2 and 0.17.6 accept all the listed values. Other releases
+      may reject a value and exit 2.
     enum: ["default", "py37", "py38", "py39", "py310", "py311", "py312",
            "py313", "py314", "py315"]
     type: enum

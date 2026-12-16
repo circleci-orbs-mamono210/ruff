@@ -1,39 +1,40 @@
 ---
 description: >
-  Install Ruff with the executor's Python and pip by default. Without
-  'version' this installs Ruff 0.16.2, as in the 'minimal' example.
+  Install Ruff for later steps in this job. By default 'python -m pip
+  install --upgrade' installs Ruff in the caller's Python environment,
+  including any active venv. Use 'use_venv: true' to leave the caller's
+  packages, Python and pip unchanged. The ruff/lint and ruff/format-check
+  jobs always use a private installation.
 
-  Set 'use_venv: true' to install a fixed version into a private job-local
-  venv on Linux. Only its Ruff is added to later Bash steps through BASH_ENV.
-  The job needs standard venv/ensurepip, a writable /tmp outside the checkout
-  and a wheel on PyPI or a single trusted HTTPS index.
-
-  Ruff has no plugin system, so unlike flake8 there is nothing to install
-  alongside it. Every rule Ruff can report is built into the binary and is
-  selected with the 'selected_rules' parameter of 'ruff/check'.
+  Choose rules with 'selected_rules' on ruff/check. Ruff includes its
+  rules in the executable and needs no plugins.
 parameters:
   version:
     default: '0.16.2'
     description: >
-      Version of Ruff to install, passed to pip as 'ruff==VERSION'. The
-      default, '0.16.2', is the version this release of the Orb is tested
-      with, and the behaviour its documentation describes as verified is
-      that of this version. Any other version, for example '0.16.1', is
-      installed as given.
+      Omit 'version' for Ruff 0.16.2. Set 'version: "0.17.6"' for the other
+      tested release. The Orb requests 'ruff==VERSION' from pip. Other
+      versions are outside the tested range.
 
-      On the default path an empty string installs the latest release instead, as an unset
-      version did before 1.0.0. That is not reproducible: Ruff is pre-1.0,
-      and a new release can add rules, promote preview rules to stable or
-      change formatter output, any of which can turn a green pipeline red.
-      The Orb's tests do not cover it.
+      An empty string requests an unpinned 'ruff' on the default path. With
+      'use_venv: true', use the default or specify a fixed X.Y.Z of ASCII
+      digits without leading zeroes. Empty or invalid values exit 2.
     type: string
   use_venv:
     type: boolean
     default: false
     description: >
-      Use a job-private venv and verify the selected Ruff in check and format.
-      Requires a fixed X.Y.Z and a safe BASH_ENV outside the checkout.
-      The executor's Python and pip stay selected in later steps.
+      Create a private venv for this job on CircleCI Linux. Provide Bash,
+      Python with venv and ensurepip, writable and executable space under
+      /tmp, a writable BASH_ENV outside the checkout and a compatible wheel
+      on PyPI or one trusted HTTPS index.
+
+      Later Bash steps must source BASH_ENV. It adds only Ruff to PATH.
+      Before running check or format, the Orb verifies the selected
+      executable's path, file identity and version. A mismatch exits 2.
+      Repeating the isolated install with the same version reuses the
+      verified executable. Requesting a different version in the same
+      isolated installation exits 2.
 steps:
   - run:
       name: Install Ruff

@@ -27,4 +27,6 @@ When a parameter or a default changes, change these as well:
 
 ## Usage examples
 
-Examples pin an Orb version that provides the illustrated interface. The `lint` and `format-check` job examples target `orbss/ruff@1.1.0`. The review check RC011 requires the major version of the release tag there, and it only runs in the pipeline of a `vX.Y.Z` tag. The examples are meant for use once that version is published. Before that, try one with the Orb packed from the same commit; "Development" in the README describes both.
+All current examples pin `orbss/ruff@1.1.0`. Use `lint` for JSON, `format-check` for formatting alone and `combined` for independent jobs. The `minimal` and `isolated` examples show the two installation paths in a custom job.
+
+Before publication, [run an example with the matching inline pack](../README.md#trying-an-example-before-it-is-published). [Check both RC011 and the exact version](../README.md#checking-the-usage-examples-before-a-release-tag) on the final candidate. The frozen v1.0.0 examples in the regression suite retain their original inputs.

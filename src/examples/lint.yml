@@ -1,7 +1,9 @@
 ---
 description: >
-  Call the reusable lint job directly from a workflow. Save the JSON
-  report and fail the job when Ruff finds a violation.
+  Save lint diagnostics as ruff/ruff.json in the job's Artifacts tab.
+  A clean report contains []. The final check exits 1 on violations,
+  so the job can fail and still provide a report. If installation or
+  report generation fails, inspect the logs. No report is uploaded.
 usage:
   version: 2.1
   orbs:

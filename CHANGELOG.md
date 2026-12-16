@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Planned for 1.1.0. Existing v1.0.0 workflows can keep using the same commands, executor and defaults. Ruff **0.16.2** remains the default.
+
+### Added
+
+* Run `ruff/lint` and `ruff/format-check` directly in a workflow. Each checks out the project, installs Ruff in a private venv and checks files without rewriting them. Run both independently to see both results.
+* Set `save_json: true` on `ruff/lint` to save a validated `ruff/ruff.json`. The final check still fails on violations. A successful upload makes the report available on the failed job. A failure before report validation leaves no artifact.
+* Set `use_venv: true` on `ruff/install` to isolate Ruff while keeping the caller's Python, pip and active venv in place. Later checks verify the selected executable and version. The original `python -m pip` path remains the default for custom jobs.
+* Test Ruff **0.17.6** as an explicit second version on both installation paths and both jobs. Both versions cover input refusal, exit codes, configuration and unchanged files in check and diff modes. Only 0.16.2 covers the exit status after a formatter rewrite. Default rules, formatting, diagnostic colour and report details can differ. See [Verified Ruff versions](README.md#verified-ruff-versions).
+* Compare the packed Orb used for tests with the release input before publishing. The release checks bind the observation results and the successful main workflow to the same commit.
+
 ## [1.0.0] - 2026-11-15
 
 The first release with a stable public API. The breaking changes are marked below, and "Upgrading from 0.0.1" in the README describes how to move to this release.

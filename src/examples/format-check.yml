@@ -1,5 +1,8 @@
 ---
-description: Check Python formatting in a standalone workflow job.
+description: >
+  Check formatting with Ruff 0.16.2 in a separate job. Files that need
+  formatting stay unchanged and the check exits 1. An invalid Ruff
+  configuration gives exit 2.
 usage:
   version: 2.1
   orbs:
