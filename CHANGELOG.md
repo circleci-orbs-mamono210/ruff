@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Planned for 1.1.0. Existing v1.0.0 workflows can keep using the same commands, executor and defaults. Ruff **0.16.2** remains the default.
+## [1.1.0] - 2026-12-17
+
+Existing v1.0.0 workflows can keep using the same commands, executor and defaults. Ruff **0.16.2** remains the default.
 
 ### Added
 
@@ -121,6 +123,7 @@ Initial release of the Ruff CircleCI Orb.
 * Prevented `fix-only` from being combined with `fix: never`, which Ruff accepts while rewriting the checkout anyway.
 * Prevented unintended Bash pathname expansion when parsing `targets`, `extensions` and `extra-args`.
 
-[Unreleased]: https://github.com/circleci-orbs-mamono210/ruff/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/circleci-orbs-mamono210/ruff/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/circleci-orbs-mamono210/ruff/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/circleci-orbs-mamono210/ruff/compare/v0.0.1...v1.0.0
 [0.0.1]: https://github.com/circleci-orbs-mamono210/ruff/releases/tag/v0.0.1
