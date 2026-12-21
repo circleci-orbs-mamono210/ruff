@@ -224,40 +224,53 @@ class PolicyTests(unittest.TestCase):
         self.assertIsNotNone(re.fullmatch(pattern, "ci-evidence/ruff-110/" + SHA))
 
     def test_reject_setup_changes(self):
-        original = policy.configs()
-        for case, change in {
-            "version": lambda: setup["orbs"].update({"orb-lint": "orbss/orb-lint@0"}),
-            "missing": lambda: jobs.remove(row),
-            "missing original": lambda: jobs.remove({ci.PACK: pack}),
-            "duplicate": lambda: jobs.append(deepcopy(row)),
-            "unknown": lambda: jobs.append({"other": {}}),
-            "caller": lambda: row.update({"other/lint": row.pop("orb-lint/lint")}),
-            "name": lambda: lint.update(name="other"),
-            "swap": lambda: (lint.update(name=ci.PACK), pack.update(name="orb-lint")),
-            "checker": lambda: lint.update(checker_ref="v0.3.0"),
-            "context": lambda: lint.update(context="CIRCLECI_ORBS"),
-            "evidence": lambda: lint["filters"].pop("branches"),
-            "tag": lambda: lint["filters"].update(tags={"only": "/.*/"}),
-            "pack filter": lambda: pack.update(filters=lint["filters"]),
-            "upstream": lambda: lint.update(requires=[ci.PACK]),
-            "downstream": lambda: pack.update(requires=["orb-lint"]),
-            "continue extra": lambda: deps.append("orb-lint"),
-            "continue swap": lambda: deps.__setitem__(0, "orb-lint"),
-            "continue condition": lambda: deps.__setitem__(0, {deps[0]: "failed"}),
-            "continue missing": lambda: deps.pop(),
-            "publish": lambda: publish["requires"].append("orb-lint"),
-        }.items():
-            setup, deploy = deepcopy(original)
-            jobs = setup["workflows"]["lint-pack"]["jobs"]
-            (row,) = (j for j in jobs if "orb-lint/lint" in j)
-            lint = row["orb-lint/lint"]
-            (pack,) = policy.values(jobs, ci.PACK)
-            (inline,) = policy.values(jobs, ci.INLINE)
-            deps = inline["requires"]
-            (publish,) = policy.values(deploy, ci.PUBLISH)
-            change()
+        setup, deploy = policy.configs()
+        jobs = setup["workflows"]["lint-pack"]["jobs"]
+        (row,) = (j for j in jobs if "orb-lint/lint" in j)
+        lint = row["orb-lint/lint"]
+        (pack,) = policy.values(jobs, ci.PACK)
+        (inline,) = policy.values(jobs, ci.INLINE)
+        deps = inline["requires"]
+        (publish,) = policy.values(deploy, ci.PUBLISH)
+
+        def reject(case, target, change):
+            # Copy the target together with its containing config to preserve aliases.
+            first, second, item = deepcopy((setup, deploy, target))
+            change(item)
             with self.subTest(case=case), self.assertRaises(ValueError):
-                policy.check(setup, deploy)
+                policy.check(first, second)
+
+        def swap_names(pair):
+            independent, original = pair
+            independent["name"] = ci.PACK
+            original["name"] = "orb-lint"
+
+        reject(
+            "version",
+            setup["orbs"],
+            lambda x: x.update({"orb-lint": "orbss/orb-lint@0"}),
+        )
+        reject("missing", jobs, lambda x: x.remove(row))
+        reject("missing original", jobs, lambda x: x.remove({ci.PACK: pack}))
+        reject("duplicate", jobs, lambda x: x.append(deepcopy(row)))
+        reject("unknown", jobs, lambda x: x.append({"other": {}}))
+        reject(
+            "caller", row, lambda x: x.update({"other/lint": x.pop("orb-lint/lint")})
+        )
+        reject("name", lint, lambda x: x.update(name="other"))
+        reject("swap", (lint, pack), swap_names)
+        reject("checker", lint, lambda x: x.update(checker_ref="v0.3.0"))
+        reject("context", lint, lambda x: x.update(context="CIRCLECI_ORBS"))
+        reject("evidence", lint["filters"], lambda x: x.pop("branches"))
+        reject("tag", lint["filters"], lambda x: x.update(tags={"only": "/.*/"}))
+        reject("pack filter", pack, lambda x: x.update(filters=lint["filters"]))
+        reject("upstream", lint, lambda x: x.update(requires=[ci.PACK]))
+        reject("downstream", pack, lambda x: x.update(requires=["orb-lint"]))
+        reject("continue extra", deps, lambda x: x.append("orb-lint"))
+        reject("continue swap", deps, lambda x: x.__setitem__(0, "orb-lint"))
+        reject("continue condition", deps, lambda x: x.__setitem__(0, {x[0]: "failed"}))
+        reject("continue missing", deps, lambda x: x.pop())
+        reject("publish", publish["requires"], lambda x: x.append("orb-lint"))
 
     def test_publisher_and_inputs(self):
         original = policy.configs()

@@ -8,8 +8,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from provenance import SETUP as SETUP_JOBS
 from provenance import ORB_LINT, check_setup, identifier, loads
+from provenance import SETUP as SETUP_JOBS
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))

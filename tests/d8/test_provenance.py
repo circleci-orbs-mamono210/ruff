@@ -215,30 +215,40 @@ class ProvenanceTests(unittest.TestCase):
                         self.verify()
 
     def test_setup_boundaries(self):
-        for case, change in {
-            "missing lint": lambda: self.setup.remove(lint),
-            "unknown": lambda: self.setup.append(job("other", 21)),
-            "duplicate": lambda: self.setup.append(job("orb-lint", 21)),
-            "name": lambda: lint.update(name="other"),
-            "reused number": lambda: lint.update(job_number=10),
-            "reused id": lambda: lint.update(id=uid(10)),
-            "lint dependency": lambda: lint.update(dependencies=[uid(10)]),
-            "lint requires": lambda: lint.update(requires={uid(10): ["success"]}),
-            "pack waits": lambda: self.setup[0].update(dependencies=[uid(20)]),
-            "continue waits": lambda: inline.update(
-                job(p.INLINE, 14, [10, 11, 12, 13, 20])
-            ),
-            "continue swap": lambda: inline.update(job(p.INLINE, 14, [10, 11, 12, 20])),
-            "continue status": lambda: inline["requires"].update({uid(10): ["failed"]}),
-            "unexplained failure": lambda: self.flows[0].update(status="failed"),
-            "cancelled": lambda: self.flows[0].update(status="canceled"),
-            "wrong status": lambda: lint.update(status="failed"),
-        }.items():
+        def reject(case, change):
             self.fixture()
-            lint, inline = self.setup[-2:]
-            change()
+            change(*self.setup[-2:])
             with self.subTest(case=case), self.assertRaises(ValueError):
                 self.verify()
+
+        reject("missing lint", lambda lint, _: self.setup.remove(lint))
+        reject("unknown", lambda *_: self.setup.append(job("other", 21)))
+        reject("duplicate", lambda *_: self.setup.append(job("orb-lint", 21)))
+        reject("name", lambda lint, _: lint.update(name="other"))
+        reject("reused number", lambda lint, _: lint.update(job_number=10))
+        reject("reused id", lambda lint, _: lint.update(id=uid(10)))
+        reject("lint dependency", lambda lint, _: lint.update(dependencies=[uid(10)]))
+        reject(
+            "lint requires",
+            lambda lint, _: lint.update(requires={uid(10): ["success"]}),
+        )
+        reject("pack waits", lambda *_: self.setup[0].update(dependencies=[uid(20)]))
+        reject(
+            "continue waits",
+            lambda _, inline: inline.update(job(p.INLINE, 14, [10, 11, 12, 13, 20])),
+        )
+        reject(
+            "continue swap",
+            lambda _, inline: inline.update(job(p.INLINE, 14, [10, 11, 12, 20])),
+        )
+        reject(
+            "continue status",
+            lambda _, inline: inline["requires"].update({uid(10): ["failed"]}),
+        )
+        reject("unexplained failure", lambda *_: self.flows[0].update(status="failed"))
+        reject("cancelled", lambda *_: self.flows[0].update(status="canceled"))
+        reject("wrong status", lambda lint, _: lint.update(status="failed"))
+
         self.fixture(tag="v1.1.0")
         self.setup.append(job("orb-lint", 20))
         with self.assertRaises(ValueError):

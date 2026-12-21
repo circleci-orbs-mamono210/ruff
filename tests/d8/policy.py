@@ -121,7 +121,8 @@ def check_setup(setup):
 def check(setup, deploy):
     require(
         setup["setup"] is True
-        and setup["orbs"] == {
+        and setup["orbs"]
+        == {
             ORB_LINT: "orbss/orb-lint@0.3.0",
             "orb-tools": TOOLS,
             "shellcheck": "circleci/shellcheck@3.1",
