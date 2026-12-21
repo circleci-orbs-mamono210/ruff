@@ -5,6 +5,7 @@ import json
 import re
 import runpy
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,6 +16,10 @@ from cases import CASES, CONFIGS, F401, SPACING, VERSIONS, parameter_suite, publ
 from compare import AUTO, COLORS, SGR
 from coverage_check import EXAMPLES
 from record import check_args, digest, require
+
+# Both final-candidate collectors and D8 replay use the same setup graph.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "d8"))
+from provenance import check_setup
 
 reader = runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "jobs/download_lint_artifact.py")
@@ -86,8 +91,7 @@ def pipeline(identifier, workflow_name, sha):
     setup = unique(workflows, "name", "lint-pack")
     workflow = unique(workflows, "name", workflow_name)
     require(
-        setup["status"] == "success"
-        and workflow["status"] == ("failed" if observing else "success"),
+        workflow["status"] == ("failed" if observing else "success"),
         f"{workflow_name}: unexpected workflow status",
     )
 
@@ -95,9 +99,10 @@ def pipeline(identifier, workflow_name, sha):
         require(w["pipeline_id"] == info["id"], "mixed pipelines")
         return read(f"{API}/workflow/{w['id']}/job", pages=True)
 
-    first, second = jobs(setup), jobs(workflow)
-    inject = unique(first, "name", "orb-tools/continue")
-    producers = [unique(group, "name", "orb-tools/pack") for group in (first, second)]
+    first = check_setup(setup, jobs(setup))
+    second = jobs(workflow)
+    inject = first["orb-tools/continue"]
+    producers = [first["orb-tools/pack"], unique(second, "name", "orb-tools/pack")]
     require(
         all(j["status"] == "success" for j in [*producers, inject]),
         "pack or injection failed",

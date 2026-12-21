@@ -84,6 +84,8 @@ class ProvenanceTests(unittest.TestCase):
             job("shellcheck/check", 13),
             job(p.INLINE, 14, range(10, 14)),
         ]
+        if not tag:
+            self.setup.insert(-1, job("orb-lint", 20))
         self.jobs = (
             [job(p.PACK, 15), job(p.OBSERVED, 17, [15])]
             if observation
@@ -175,6 +177,77 @@ class ProvenanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.verify(local=Path(directory))
 
+    def test_independent_lint_does_not_change_receipts(self):
+        for observing in (False, True):
+            self.fixture(observation=observing)
+            expected = self.verify()
+            for status in ("success", "failed", "running"):
+                with self.subTest(observing=observing, lint=status):
+                    self.fixture(observation=observing)
+                    lint = self.setup[-2]
+                    lint.pop("requires")
+                    lint["status"] = self.flows[0]["status"] = status
+                    self.calls.clear()
+                    self.assertEqual(self.verify(), expected)
+                    self.assertEqual(self.calls.count(self.endpoint + "/workflow"), 1)
+                    if not observing:
+                        with TemporaryDirectory() as directory:
+                            self.assertEqual(self.running(Path(directory)), expected)
+
+    def test_required_setup_cannot_be_replaced_or_fail(self):
+        for name in (
+            p.PACK,
+            p.INLINE,
+            "orb-tools/lint",
+            "orb-tools/review",
+            "shellcheck/check",
+        ):
+            for state in ("missing", "failed", "running"):
+                with self.subTest(name=name, state=state):
+                    self.fixture()
+                    required = next(j for j in self.setup if j["name"] == name)
+                    if state == "missing":
+                        self.setup.remove(required)
+                    else:
+                        required["status"] = self.flows[0]["status"] = state
+                        self.setup[-2]["status"] = state
+                    with self.assertRaises(ValueError):
+                        self.verify()
+
+    def test_setup_boundaries(self):
+        for case, change in {
+            "missing lint": lambda: self.setup.remove(lint),
+            "unknown": lambda: self.setup.append(job("other", 21)),
+            "duplicate": lambda: self.setup.append(job("orb-lint", 21)),
+            "name": lambda: lint.update(name="other"),
+            "reused number": lambda: lint.update(job_number=10),
+            "reused id": lambda: lint.update(id=uid(10)),
+            "lint dependency": lambda: lint.update(dependencies=[uid(10)]),
+            "lint requires": lambda: lint.update(requires={uid(10): ["success"]}),
+            "pack waits": lambda: self.setup[0].update(dependencies=[uid(20)]),
+            "continue waits": lambda: inline.update(
+                job(p.INLINE, 14, [10, 11, 12, 13, 20])
+            ),
+            "continue swap": lambda: inline.update(job(p.INLINE, 14, [10, 11, 12, 20])),
+            "continue status": lambda: inline["requires"].update({uid(10): ["failed"]}),
+            "unexplained failure": lambda: self.flows[0].update(status="failed"),
+            "cancelled": lambda: self.flows[0].update(status="canceled"),
+            "wrong status": lambda: lint.update(status="failed"),
+        }.items():
+            self.fixture()
+            lint, inline = self.setup[-2:]
+            change()
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                self.verify()
+        self.fixture(tag="v1.1.0")
+        self.setup.append(job("orb-lint", 20))
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.setup.pop()
+        self.flows[0]["status"] = "failed"
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_observation(self):
         self.fixture(observation=True)
         self.assertEqual(self.verify()[0]["sources"]["test"]["name"], p.OBSERVED)
@@ -243,6 +316,10 @@ class ProvenanceTests(unittest.TestCase):
 
     def test_pinned_setup_retry(self):
         endpoint = self.endpoint + "/workflow"
+        jobs = f"{p.API}/workflow/{uid(2)}/job"
+        active = [*self.setup[:-1], dict(self.setup[-1], status="running")]
+        snapshots = iter([active, self.setup, active])
+        self.urls[jobs] = lambda: {"items": next(snapshots)}
         pending = {"items": [dict(self.flows[0], status="running"), self.flows[1]]}
         waits = iter([pending, {"items": self.flows}])
         self.urls[endpoint] = lambda: next(waits)

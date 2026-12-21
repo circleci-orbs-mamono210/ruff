@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import yaml
-from provenance import PACK, PUBLISH, SETUP, TEST, require
+from provenance import INLINE, ORB_LINT, PACK, PUBLISH, SETUP, TEST, require
 
 REQUIRED = frozenset(
     [
@@ -43,6 +43,8 @@ REQUIRED = frozenset(
 TAG = "v1.1.0"
 ORB = "orbss/ruff"
 TOOLS = "circleci/orb-tools@12.5.0"
+BRANCHES = {"ignore": r"/^ci-evidence\/ruff-110\/[0-9a-f]{40}$/"}
+LINT_CALL = "orb-lint/lint"
 TAG_FILTER = {
     "branches": {"ignore": "/.*/"},
     "tags": {"only": r"/^v[0-9]+\.[0-9]+\.[0-9]+$/"},
@@ -72,12 +74,60 @@ def capture(kind, flow):
     )
 
 
+def check_setup(setup):
+    """Bind each runtime name to its invocation, filters and dependencies."""
+    workflows = setup["workflows"]
+    require(
+        set(workflows) == {"lint-pack"} and set(workflows["lint-pack"]) == {"jobs"},
+        "unexpected setup workflow or conditions",
+    )
+    jobs = workflows["lint-pack"]["jobs"]
+    require(
+        all(isinstance(row, dict) and len(row) == 1 for row in jobs)
+        and len(jobs) == len(SETUP) + 1
+        and set().union(*jobs) == SETUP | {LINT_CALL},
+        "wrong setup jobs",
+    )
+    calls = {key: params for row in jobs for key, params in row.items()}
+    require(
+        calls[LINT_CALL]
+        == {
+            "name": ORB_LINT,
+            "filters": {"branches": BRANCHES, "tags": {"ignore": "/.*/"}},
+        },
+        "expected one independent branch-only orb-lint job",
+    )
+    original_filters = {"branches": BRANCHES, "tags": {"only": "/.*/"}}
+    for name in SETUP:
+        params = calls[name]
+        require(
+            isinstance(params, dict)
+            and "name" not in params
+            and params.get("filters") == original_filters
+            and (name == INLINE or "requires" not in params),
+            f"{name}: unexpected name, filters or dependencies",
+        )
+    deps = calls[INLINE].get("requires")
+    require(
+        isinstance(deps, list)
+        and len(deps) == len(SETUP) - 1
+        and all(isinstance(name, str) for name in deps)
+        and set(deps) == SETUP - {INLINE},
+        "wrong continue dependencies",
+    )
+    return calls[INLINE]
+
+
 def check(setup, deploy):
     require(
         setup["setup"] is True
-        and setup["orbs"]["orb-tools"] == TOOLS
+        and setup["orbs"] == {
+            ORB_LINT: "orbss/orb-lint@0.3.0",
+            "orb-tools": TOOLS,
+            "shellcheck": "circleci/shellcheck@3.1",
+        }
         and deploy["orbs"] == {"orb-tools": TOOLS, "ruff": {}},
-        "expected pinned orb-tools and inline Ruff",
+        "expected pinned setup orbs and inline Ruff",
     )
     both = [setup, deploy]
     require(list(values(both, "context")) == ["CIRCLECI_ORBS"], "unexpected context")
@@ -90,9 +140,7 @@ def check(setup, deploy):
         ],
         "unexpected workspace writer or development publish",
     )
-    lint = setup["workflows"]["lint-pack"]["jobs"]
-    require(len(lint) == len(SETUP) and set().union(*lint) == SETUP, "wrong setup jobs")
-    (inline,) = values(lint, "orb-tools/continue")
+    inline = check_setup(setup)
     require(
         inline["orb_name"] == "ruff"
         and inline["checkout"] is False

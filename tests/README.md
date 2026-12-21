@@ -166,6 +166,12 @@ including `5603`, this is the within-pipeline check. Only the following
 additional checks can produce a main or tag record. Their inputs expire
 with the original CircleCI artifacts.
 
+On branches, setup also reports `orb-lint` independently. Its result does
+not enter a D8 receipt. The gate checks that the five original jobs succeeded
+and that only the original four feed `orb-tools/continue`, even if
+`orb-lint` failed or is still running. Tags use the original five jobs.
+The evidence branch described below is excluded from all setup jobs.
+
 ### Non-publishing verification
 
 Use one candidate commit `S` throughout. If using a squash, prepare the
@@ -213,9 +219,10 @@ artifacts and both observation packs from CircleCI.
 
 ### Final candidate
 
-After review, advance `main` to the same S. Check the successful setup and
-all 31 test jobs and run the two collectors above on the completed main
-and observation pipeline UUIDs. A `d8/main.json` created during a running
+After review, advance `main` to the same S. Check the five required setup
+jobs and all 31 test jobs. Run the two collectors above on the completed
+main and observation pipeline UUIDs. Both apply the same independent
+`orb-lint` rule as D8. A `d8/main.json` created during a running
 job alone cannot establish workflow success. Verify the downloaded receipt
 before recording the single line for release review.
 

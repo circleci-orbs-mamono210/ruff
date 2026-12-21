@@ -8,11 +8,12 @@ setup: true
 # development version is published to the registry, and no job here needs a
 # context or a token.
 orbs:
+  orb-lint: orbss/orb-lint@0.3.0
   orb-tools: circleci/orb-tools@12.5.0
   shellcheck: circleci/shellcheck@3.1
 
 filters: &filters
-  branches:
+  branches: &setup_branches
     ignore: /^ci-evidence\/ruff-110\/[0-9a-f]{40}$/
   tags:
     only: /.*/
@@ -20,6 +21,13 @@ filters: &filters
 workflows:
   lint-pack:
     jobs:
+      # Report independently on branches. Continue still waits on four jobs.
+      - orb-lint/lint:
+          name: orb-lint
+          filters:
+            branches: *setup_branches
+            tags:
+              ignore: /.*/
       - orb-tools/lint:
           filters: *filters
       - orb-tools/pack:

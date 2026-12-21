@@ -62,7 +62,9 @@ class ObservationTest(unittest.TestCase):
                 {
                     "name": name,
                     "id": uid,
+                    "project_slug": obs.ci.PROJECT,
                     "pipeline_id": PIPELINE,
+                    "pipeline_number": 7,
                     "status": "success" if name == obs.SETUP else "failed",
                 }
             )
@@ -82,6 +84,19 @@ class ObservationTest(unittest.TestCase):
                         "job_number": number,
                         "status": "failed" if code else "success",
                     }
+                )
+            if name == obs.SETUP:
+                self.setup = self.flows[-1]
+                self.setup["tag"] = "setup"
+                self.lint = obs.ci.unique(jobs, "name", obs.ORB_LINT)
+                for job in jobs:
+                    job.update(
+                        project_slug=obs.ci.PROJECT, dependencies=[], requires={}
+                    )
+                required = obs.SETUP_JOBS - {"orb-tools/continue"}
+                deps = [j["id"] for j in jobs if j["name"] in required]
+                obs.ci.unique(jobs, "name", "orb-tools/continue").update(
+                    dependencies=deps, requires={key: ["success"] for key in deps}
                 )
             self.jobs[uid] = jobs
 
@@ -114,6 +129,83 @@ class ObservationTest(unittest.TestCase):
 
     def verify(self):
         return obs.verify(self.files.__getitem__, SHA, PACK)
+
+    def test_independent_lint_never_changes_observation_bytes(self):
+        for status in ("success", "failed", "running"):
+            with self.subTest(status=status):
+                self.setup["status"] = self.lint["status"] = status
+                self.assertEqual(obs.collect(PIPELINE, SHA, PACK), self.files)
+                self.verify()
+
+    def test_collectors_require_exact_setup_on_candidate_branches(self):
+        args = PIPELINE, obs.COMMAND, SHA
+        jobs = [j for j in self.jobs[self.setup["id"]] if j is not self.lint]
+        with (
+            patch.dict(self.jobs, {self.setup["id"]: jobs}),
+            self.assertRaises(ValueError),
+        ):
+            obs.ci.pipeline(*args)
+        normal = next(f for f in self.flows if f["name"] == obs.COMMAND)
+        original = obs.ci.read
+
+        def read(url, *, pages=False):
+            data = original(url, pages=pages)
+            if pages:
+                return data
+            info = json.loads(data)
+            info["vcs"]["branch"] = "main"
+            return obs.encode(info)
+
+        with (
+            patch.dict(normal, name="test-deploy", status="success"),
+            patch.object(obs.ci, "read", read),
+        ):
+            args = PIPELINE, "test-deploy", SHA
+            expected = obs.ci.pipeline(*args)
+            for status in ("failed", "running"):
+                self.setup["status"] = self.lint["status"] = status
+                self.assertEqual(obs.ci.pipeline(*args), expected)
+            normal["status"] = "failed"
+            with self.assertRaises(ValueError):
+                obs.ci.pipeline(*args)
+
+    def test_recheck_mandatory_setup_jobs_in_both_snapshots(self):
+        original = obs.ci.read
+        endpoint = f"{obs.ci.API}/workflow/{self.setup['id']}/job"
+
+        def read(url, *, pages=False):
+            nonlocal seen
+            rows = original(url, pages=pages)
+            if url == endpoint:
+                seen += 1
+                if seen == changed:
+                    return [
+                        dict(j, status="failed") if j["name"] == "orb-tools/lint" else j
+                        for j in rows
+                    ]
+            return rows
+
+        self.setup["status"] = self.lint["status"] = "failed"
+        for changed in (1, 2):
+            seen = 0
+            with (
+                self.subTest(snapshot=changed),
+                patch.object(obs.ci, "read", read),
+                self.assertRaises(ValueError),
+            ):
+                self.verify()
+            self.assertEqual(seen, changed)
+
+    def test_lint_cannot_mask_an_unexpected_workflow_or_job(self):
+        self.setup["status"] = self.lint["status"] = "failed"
+        command = obs.ci.unique(self.flows, "name", obs.COMMAND)
+        for target, change in (
+            (self.lint, {"name": "unapproved"}),
+            (command, {"status": "success"}),
+            (self.flows[-1], {"status": "success"}),
+        ):
+            with patch.dict(target, change), self.assertRaises(ValueError):
+                self.verify()
 
     def test_replays_every_case_and_report(self):
         summary = self.verify()

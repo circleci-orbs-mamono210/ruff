@@ -19,6 +19,7 @@ TEST = "packed-command-tests"
 OBSERVED = "h2-0.16.2-lint-clean"
 PUBLISH = "orb-tools/publish"
 SETUP = {PACK, INLINE, "orb-tools/lint", "orb-tools/review", "shellcheck/check"}
+ORB_LINT = "orb-lint"
 OBSERVATIONS = {"command-observation", "lint-observation", "format-observation"}
 DELAYS = (0, 2, 4, 8)
 
@@ -168,18 +169,22 @@ def workflows(meta, observing, running):
             )
         setup = rows["lint-pack"]
         require(setup.get("tag") == "setup", "missing setup marker")
-        if setup["status"] != "running":
+        first = read(f"{API}/workflow/{setup['id']}/job", pages=True)
+        # Wait only for the original jobs (or the tag workflow) to finish.
+        if setup["status"] != "running" or (
+            not meta["tag"]
+            and all(j["status"] == "success" for j in first if j["name"] in SETUP)
+        ):
             break
-    require(setup["status"] == "success", "setup did not succeed")
+    checked = check_setup(setup, first, tag=meta["tag"])
     status = "failed" if observing else "running" if running else "success"
     for name in expected - {"lint-pack"}:
         require(
             not rows[name].get("tag") and rows[name]["status"] == status,
             f"{name}: expected workflow status {status}",
         )
-    return setup["id"], rows["command-observation" if observing else "test-deploy"][
-        "id"
-    ]
+    workflow = rows["command-observation" if observing else "test-deploy"]["id"]
+    return setup["id"], workflow, checked
 
 
 def successful_dependencies(job, required):
@@ -191,15 +196,46 @@ def successful_dependencies(job, required):
     )
 
 
-def jobs(meta, observing, running, required, number):
-    def group(key):
-        return indexed(read(f"{API}/workflow/{meta[key]}/job", pages=True))
-
-    first, second = group("setup"), group("workflow")
+def check_setup(flow, rows, *, tag=""):
+    """Validate every setup edge. Only the original five gate the release."""
+    first = indexed(rows)
+    expected = SETUP if tag else SETUP | {ORB_LINT}
     require(
-        first.keys() == SETUP and all(j["status"] == "success" for j in first.values()),
-        "missing or unsuccessful setup job",
+        flow["name"] == "lint-pack"
+        and flow["project_slug"] == PROJECT
+        and flow.get("tag") == "setup"
+        and first.keys() == expected
+        and all(first[name]["status"] == "success" for name in SETUP),
+        "unexpected, missing or unsuccessful required setup job",
     )
+    numbers = [j.get("job_number") for j in rows]
+    require(
+        all(map(positive, numbers)) and len(set(numbers)) == len(rows),
+        "ambiguous setup job numbers",
+    )
+    for name in expected - {INLINE}:
+        job = first[name]
+        require(
+            job["dependencies"] == [] and job.get("requires", {}) == {},
+            f"{name}: unexpected setup dependency",
+        )
+    successful_dependencies(first[INLINE], [first[n] for n in SETUP - {INLINE}])
+    if tag:
+        require(flow["status"] == "success", "tag setup did not succeed")
+    else:
+        # Workflows and jobs come from separate snapshots. A running
+        # workflow's independent job may have finished between reads.
+        status = first[ORB_LINT]["status"]
+        require(
+            status in {"success", "failed", "running"}
+            and flow["status"] in {"running", status},
+            "setup status unexplained by orb-lint",
+        )
+    return first
+
+
+def jobs(meta, first, workflow, observing, running, required, number):
+    second = indexed(read(f"{API}/workflow/{workflow}/job", pages=True))
     publish = second.pop(PUBLISH, None)
     if publish is not None:
         require(
@@ -233,7 +269,6 @@ def jobs(meta, observing, running, required, number):
         and test["status"] == ("running" if running else "success"),
         "unexpected pack or test status",
     )
-    successful_dependencies(first[INLINE], [first[n] for n in SETUP - {INLINE}])
     dependencies = [second[PACK]]
     if not observing:
         dependencies.append(second["lint-explicit-config"])
@@ -404,13 +439,9 @@ def verify(
         "branch": branch,
         "tag": tag,
     }
-    setup, workflow = workflows(meta, observation, running)
+    setup, workflow, checked = workflows(meta, observation, running)
     first, inline, second, test = jobs(
-        dict(meta, setup=setup, workflow=workflow),
-        observation,
-        running,
-        required,
-        job_number,
+        meta, checked, workflow, observation, running, required, job_number
     )
     name = "command-observation" if observation else "test-deploy"
     sources, data = {}, {}

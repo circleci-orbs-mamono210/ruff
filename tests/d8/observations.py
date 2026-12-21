@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from provenance import SETUP as SETUP_JOBS
-from provenance import identifier, loads
+from provenance import ORB_LINT, check_setup, identifier, loads
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
@@ -34,7 +34,7 @@ FILES = frozenset([RECEIPT, *(f"observation/{n}.json" for n in REPORTS)])
 SETUP = "lint-pack"
 PACK = "orb-tools/pack"
 INVENTORY = {
-    SETUP: SETUP_JOBS,
+    SETUP: SETUP_JOBS | {ORB_LINT},
     COMMAND: {PACK, *COMMANDS},
     **{
         flow: {n for n, case in CONSUMERS.items() if case.workflow == flow}
@@ -67,7 +67,7 @@ def inventory(meta, command_jobs):
         uid = workflows[name]
         require(
             flow["pipeline_id"] == pipeline
-            and flow["status"] == ("success" if name == SETUP else "failed"),
+            and (name == SETUP or flow["status"] == "failed"),
             f"{name}: wrong pipeline or status",
         )
         jobs = (
@@ -80,10 +80,10 @@ def inventory(meta, command_jobs):
             f"{name}: wrong job inventory",
         )
         if name == SETUP:
+            setup = check_setup(flow, jobs)
             require(
-                ci.unique(jobs, "name", PACK)["id"] == meta["pack_jobs"][0]
-                and ci.unique(jobs, "name", "orb-tools/continue")["id"]
-                == meta["injection_job"],
+                setup[PACK]["id"] == meta["pack_jobs"][0]
+                and setup["orb-tools/continue"]["id"] == meta["injection_job"],
                 "changed setup jobs",
             )
         for job in jobs:
@@ -97,7 +97,9 @@ def inventory(meta, command_jobs):
             )
             ids.add(job_id)
             numbers.add(number)
-            if name == SETUP or job["name"] == PACK:
+            if name == SETUP:
+                continue  # Checked above. Setup jobs are never observation cases.
+            if job["name"] == PACK:
                 require(job["status"] == "success", "observation prerequisites failed")
             else:
                 tasks.append(({**meta, "workflow": uid}, job))

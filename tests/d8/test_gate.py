@@ -2,6 +2,7 @@
 
 import io
 import os
+import re
 import unittest
 from contextlib import nullcontext, redirect_stdout
 from copy import deepcopy
@@ -195,12 +196,69 @@ class GateTests(unittest.TestCase):
             ("", ""),
             ("", "v1.1.1"),
             ("verify/ruff-110/" + SHA, ""),
+            ("ci-evidence/ruff-110/" + SHA, ""),
         ):
             with self.assertRaises(ValueError):
                 gate.mode(ref, tag, SHA)
 
 
 class PolicyTests(unittest.TestCase):
+    def test_setup_selection(self):
+        setup, deploy = policy.configs()
+        policy.check(setup, deploy)
+        jobs = setup["workflows"]["lint-pack"]["jobs"]
+        self.assertEqual(len(jobs), 6)
+        (lint,) = policy.values(jobs, "orb-lint/lint")
+        self.assertEqual(lint["name"], "orb-lint")
+        self.assertEqual(lint["filters"]["tags"], {"ignore": "/.*/"})
+        pattern = lint["filters"]["branches"]["ignore"][1:-1]
+        for branch in (
+            "5651",
+            "main",
+            "verify/ruff-110/" + SHA,
+            gate.MAIN_REF + SHA,
+            "ci-evidence/ruff-110/" + SHA[:-1],
+            "ci-evidence/ruff-110/" + SHA + "/other",
+        ):
+            self.assertIsNone(re.fullmatch(pattern, branch))
+        self.assertIsNotNone(re.fullmatch(pattern, "ci-evidence/ruff-110/" + SHA))
+
+    def test_reject_setup_changes(self):
+        original = policy.configs()
+        for case, change in {
+            "version": lambda: setup["orbs"].update({"orb-lint": "orbss/orb-lint@0"}),
+            "missing": lambda: jobs.remove(row),
+            "missing original": lambda: jobs.remove({ci.PACK: pack}),
+            "duplicate": lambda: jobs.append(deepcopy(row)),
+            "unknown": lambda: jobs.append({"other": {}}),
+            "caller": lambda: row.update({"other/lint": row.pop("orb-lint/lint")}),
+            "name": lambda: lint.update(name="other"),
+            "swap": lambda: (lint.update(name=ci.PACK), pack.update(name="orb-lint")),
+            "checker": lambda: lint.update(checker_ref="v0.3.0"),
+            "context": lambda: lint.update(context="CIRCLECI_ORBS"),
+            "evidence": lambda: lint["filters"].pop("branches"),
+            "tag": lambda: lint["filters"].update(tags={"only": "/.*/"}),
+            "pack filter": lambda: pack.update(filters=lint["filters"]),
+            "upstream": lambda: lint.update(requires=[ci.PACK]),
+            "downstream": lambda: pack.update(requires=["orb-lint"]),
+            "continue extra": lambda: deps.append("orb-lint"),
+            "continue swap": lambda: deps.__setitem__(0, "orb-lint"),
+            "continue condition": lambda: deps.__setitem__(0, {deps[0]: "failed"}),
+            "continue missing": lambda: deps.pop(),
+            "publish": lambda: publish["requires"].append("orb-lint"),
+        }.items():
+            setup, deploy = deepcopy(original)
+            jobs = setup["workflows"]["lint-pack"]["jobs"]
+            (row,) = (j for j in jobs if "orb-lint/lint" in j)
+            lint = row["orb-lint/lint"]
+            (pack,) = policy.values(jobs, ci.PACK)
+            (inline,) = policy.values(jobs, ci.INLINE)
+            deps = inline["requires"]
+            (publish,) = policy.values(deploy, ci.PUBLISH)
+            change()
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                policy.check(setup, deploy)
+
     def test_publisher_and_inputs(self):
         original = policy.configs()
         policy.check(*original)
